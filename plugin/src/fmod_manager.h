@@ -1,0 +1,142 @@
+#pragma once
+
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <scssdk/scssdk.h>
+#include "fmod/fmod_studio.hpp"
+#include "config.h"
+#include "fmod_event.h"
+
+struct audio_driver_info_t
+{
+    int index = 0;
+    std::string name;
+};
+
+class fmod_manager
+{
+    FMOD::System* core_system_ = nullptr;
+    FMOD::Studio::System* system_ = nullptr;
+    FMOD::Studio::Bank* master_bank_ = nullptr;
+    std::vector<FMOD::Studio::Bank*> loaded_mod_banks_;
+    std::vector<std::string> loaded_bank_names_;
+
+    // Software DSP chain on Core Master ChannelGroup
+    FMOD::ChannelGroup* master_channel_group_ = nullptr;
+    FMOD::DSP* dsp_three_eq_ = nullptr;
+    FMOD::DSP* dsp_resonance_eq_ = nullptr;
+
+    scs_log_t scs_log_ = nullptr;
+    std::filesystem::path plugin_files_dir_;
+    std::string game_id_ = "eut2";
+
+    // Events by raw path (e.g. "engine/engine_dc16") and logical slot (e.g. "slot:engine")
+    std::unordered_map<std::string, fmod_event> fmod_events_map_;
+    std::unordered_map<std::string, std::string> logical_slot_map_;
+    std::unordered_map<std::string, FMOD::Studio::Bus*> fmod_busses_map_;
+
+    // Driver cache
+    std::vector<audio_driver_info_t> drivers_;
+    int current_driver_index_ = 0;
+
+    // Runtime states
+    bool game_paused_ = false;
+    bool window_focused_ = true;
+    bool runtime_muted_ = false;
+    bool runtime_dimmed_ = false;
+    float focus_fade_gain_ = 1.0f;
+    float current_window_open_ = 0.0f;
+    float wnd_left_ = 0.0f;
+    float wnd_right_ = 0.0f;
+    bool engine_running_active_ = false;
+
+    // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
+    std::string current_truck_id_;
+    std::string current_truck_brand_id_;
+    std::string current_truck_brand_;
+    std::string current_truck_name_;
+    std::string active_profile_key_ = "default";
+
+    // Hot-reload file timestamps
+    std::chrono::steady_clock::time_point last_reload_check_{};
+    std::chrono::steady_clock::time_point last_status_write_{};
+    std::filesystem::file_time_type config_mtime_{};
+    std::filesystem::file_time_type selected_banks_mtime_{};
+    std::filesystem::file_time_type reload_trigger_mtime_{};
+    bool has_config_mtime_ = false;
+    bool has_selected_mtime_ = false;
+    bool has_trigger_mtime_ = false;
+    bool status_dirty_ = true;
+
+    // Internal helpers
+    void refresh_audio_drivers();
+    void apply_audio_device();
+    void setup_dsp_chain();
+    void release_dsp_chain();
+    void unload_mod_banks();
+    std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
+    std::vector<std::string> read_selected_banks_txt() const;
+    bool load_bank_list(const std::vector<std::string>& bank_names);
+    void load_guids_for_bank(const std::string& bank_name);
+    void resolve_slot_for_bank(const std::string& bank_name,
+                               const std::unordered_map<std::string, std::string>& bank_events);
+    static std::string normalize_event_path(const std::string& raw);
+    static bool match_event_target(const std::string& target,
+                                   const std::unordered_map<std::string, std::string>& bank_events,
+                                   std::string& out_matched_key);
+    void apply_category_volumes();
+    void update_master_gain(float dt);
+    void update_dsp_parameters();
+    void capture_file_mtimes();
+    bool has_files_changed();
+
+public:
+    std::unique_ptr<::config> config;
+
+    fmod_manager(scs_log_t scs_log, const std::string& game_id);
+    ~fmod_manager();
+
+    bool init();
+
+    // State controls
+    void set_game_paused(bool paused);
+    void set_window_focused(bool focused);
+    void toggle_mute();
+    void toggle_dim();
+    void set_muted(bool muted);
+    void set_dimmed(bool dimmed);
+    bool is_muted() const { return runtime_muted_; }
+    bool is_dimmed() const { return runtime_dimmed_; }
+
+    // Window state for DSP tin-can fix & FMOD params
+    void set_window_positions(float left, float right);
+    float get_window_left() const { return wnd_left_; }
+    float get_window_right() const { return wnd_right_; }
+
+    // Truck configuration callback
+    void on_truck_changed(const std::string& truck_id,
+                          const std::string& brand_id,
+                          const std::string& brand,
+                          const std::string& name);
+
+    // Event & parameter helpers (supports both logical slots like "engine" and raw paths)
+    fmod_event* get_slot_event(const std::string& slot_or_path);
+    FMOD::Studio::Bus* get_bus(const char* name);
+
+    FMOD_RESULT set_global_parameter(const char* param_name, float value) const;
+    FMOD_RESULT set_slot_parameter(const std::string& slot_or_path, const char* param_name, float value);
+    FMOD_RESULT set_slot_state(const std::string& slot_or_path, bool state, bool only_when_stopped = false);
+    FMOD_RESULT set_bus_volume(const char* bus_name, float value);
+    FMOD_RESULT pause_bus(const char* bus_name, bool state);
+
+    // Per-frame tick & 1-second hot-reload
+    void tick(float dt, bool engine_running);
+    void check_hot_reload();
+    void reload_banks_for_current_truck();
+    void write_runtime_status(bool connected = true);
+};

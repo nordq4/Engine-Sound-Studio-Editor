@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-06",
+  "catalog": [
+    {
+      "id": "scania_ng_v8_max2712",
+      "title": "Scania NextGen V8 Open Pipe",
+      "author": "Max2712",
+      "brand": "Scania",
+      "tags": ["Двигатель", "Выхлоп", "Турбина", "V8"],
+      "description": "Глубокий породистый рык V8 DC16 с насыщенным свистом турбины и сочным прямоточным выхлопом для Scania R/S NextGen.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=299636",
+      "extract_guide": "Скачайте архив и перетащите .scs/.zip прямо в окно утилиты — при обнаружении нескольких вариантов (DC16/V8) мастер GUID предложит выбрать нужный."
+    },
+    {
+      "id": "scania_dc13_kriechbaum",
+      "title": "Scania R/S DC13 Straight Pipe",
+      "author": "Kriechbaum",
+      "brand": "Scania",
+      "tags": ["Двигатель", "Выхлоп", "Рядная 6"],
+      "description": "Реалистичный рядный 6-цилиндровый мотор Scania DC13 с характерным переключением передач и мягкой пневматикой.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=299636",
+      "extract_guide": "Перетащите .scs файл в окно TS-Sound-Studio или вставьте по Ctrl+V — банки извлекутся автоматически."
+    },
+    {
+      "id": "daf_xf_mx13_kriechbaum",
+      "title": "DAF XF 105 / Euro 6 Paccar MX-13",
+      "author": "Kriechbaum",
+      "brand": "DAF",
+      "tags": ["Двигатель", "Выхлоп", "Турбина"],
+      "description": "Фирменный басовитый звук Paccar MX-13 с реалистичным моторным тормозом и турбиной для DAF XF.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=283823",
+      "extract_guide": "Скачайте .scs архив и перетащите прямо на вкладку «Банки». Внутри архива файлы лежат в sound/truck/."
+    },
+    {
+      "id": "volvo_fh16_d13k_kriechbaum",
+      "title": "Volvo FH 2012 / 2024 D13K & D16G",
+      "author": "Kriechbaum",
+      "brand": "Volvo",
+      "tags": ["Двигатель", "Выхлоп", "I-Shift"],
+      "description": "Чистый, глубокий звук двигателей Volvo D13K/D16G с точными частотами под нагрузкой и сбросом давления воздуха.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=284890",
+      "extract_guide": "Скачайте архив .scs/.zip и перетащите в окно утилиты или используйте кнопку «Импорт файлов»."
+    },
+    {
+      "id": "man_tgx_d26_max2712",
+      "title": "MAN TGX Euro 6 / 2020 D2676",
+      "author": "Max2712",
+      "brand": "MAN",
+      "tags": ["Двигатель", "Турбина", "Кабина"],
+      "description": "Аутентичный звук MAN D2676 с выраженным турбоподхватом и аккуратным звучанием кабины.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=299636",
+      "extract_guide": "Перетащите .zip/.scs архив в окно программы. Если мод из Steam Workshop — нажмите «Сканировать Steam Workshop»."
+    },
+    {
+      "id": "mercedes_actros_om471_max2712",
+      "title": "Mercedes-Benz New Actros OM471",
+      "author": "Max2712",
+      "brand": "Mercedes",
+      "tags": ["Двигатель", "Выхлоп", "Тормоза"],
+      "description": "Сбалансированный звук Mercedes OM471 для Actros MP4/MP5 с мягким пневматическим шипением.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=299636",
+      "extract_guide": "Скачайте архив и перетащите .scs/.zip в окно утилиты — файлы .bank и .bank.guids распакуются автоматически."
+    },
+    {
+      "id": "renault_t_dti13_kriechbaum",
+      "title": "Renault Range T DTI 13",
+      "author": "Kriechbaum",
+      "brand": "Renault",
+      "tags": ["Двигатель", "Выхлоп"],
+      "description": "Реалистичный звук Renault Range T с проработанным холостым ходом и низким басом под нагрузкой.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=278201",
+      "extract_guide": "Перетащите скачанный .scs архив в окно утилиты и привяжите к профилю Renault T."
+    },
+    {
+      "id": "iveco_hiway_cursor13",
+      "title": "Iveco Hi-Way / S-Way Cursor 13",
+      "author": "Community Pack",
+      "brand": "Iveco",
+      "tags": ["Двигатель", "Выхлоп"],
+      "description": "Насыщенный звук дизельного Cursor 13 для Iveco Stralis Hi-Way и S-Way.",
+      "download_url": "https://forum.scssoft.com/viewforum.php?f=211",
+      "extract_guide": "Скачайте архив .scs/.zip и перетащите прямо в окно программы."
+    },
+    {
+      "id": "ats_mega_pack_kriechbaum",
+      "title": "ATS Engine Mega Pack (Cat C15 / Detroit DD15 / Cummins N14)",
+      "author": "Kriechbaum",
+      "brand": "Американцы (ATS)",
+      "tags": ["Двигатель", "Выхлоп", "Турбина", "ATS"],
+      "description": "Легендарный сборник американских дизелей для Freightliner, Kenworth и Peterbilt с мощным Jake Brake.",
+      "download_url": "https://forum.scssoft.com/viewtopic.php?t=201930",
+      "extract_guide": "Перетащите .scs архив в окно утилиты на вкладке ATS. Утилита извлечет все .bank и позволит привязать их к каждому тягачу."
+    },
+    {
+      "id": "interior_effects_pack",
+      "title": "Realistic Cabin Controls & Air Brakes Pack",
+      "author": "Sound Fixes / Community",
+      "brand": "Разное (Кабина/Навигация)",
+      "tags": ["Контроли кабины", "Тормоза", "Варнинги"],
+      "description": "Четкие щелчки поворотников, ретардера, ручника, дворников и реалистичный сброс воздуха пневмосистемы.",
+      "download_url": "https://steamcommunity.com/app/227300/workshop/",
+      "extract_guide": "Установите мод через Steam Workshop и нажмите «Сканировать Steam Workshop» на вкладке 1 для импорта в один клик."
+    }
+  ],
+  "launcher": {
+    "title": "Официальный мультиплеер-лаунчер",
+    "subtitle": "Полная совместимость с LMMP, TruckersMP и SCS Конвоями",
+    "description": "TS-Sound-Studio работает исключительно через официальный SCS Telemetry SDK — без вмешательства в память игры и без DirectX-оверлеев. Безопасно используйте любимые звуки двигателей и кабины в мультиплеере и конвоях.",
+    "download_label": "Скачать официальный лаунчер",
+    "download_url": "https://github.com/nordq4/TS-Sound-Studio/releases",
+    "badges": ["SCS Telemetry SDK", "MP Safe", "ETS2 + ATS", "LMMP / Convoy Ready"],
+    "links": [
+      {"label": "GitHub проекта", "url": "https://github.com/nordq4/TS-Sound-Studio"},
+      {"label": "Discord сообщество", "url": "https://discord.gg/"},
+      {"label": "Telegram канал", "url": "https://t.me/"},
+      {"label": "Сообщество ВК", "url": "https://vk.com/"}
+    ]
+  },
+  "donate": {
+    "title": "Поддержать развитие TS-Sound-Studio",
+    "description": "TS-Sound-Studio — полностью бесплатный проект с открытым исходным кодом под лицензией MIT. Здесь нет подписок, скрытых ограничений или навязчивой рекламы. Если утилита сделала ваши рейсы в ETS2 и ATS приятнее — вы можете добровольно поддержать автора.",
+    "platforms": [
+      {"label": "DonationAlerts", "url": "https://www.donationalerts.com/"},
+      {"label": "Boosty", "url": "https://boosty.to/"},
+      {"label": "Ko-fi", "url": "https://ko-fi.com/"}
+    ],
+    "requisites": [
+      {"label": "USDT (TRC-20)", "value": "Не указано — настройте в Админ-меню (Ctrl+Shift+A)"}
+    ]
+  }
+}

@@ -1,0 +1,1153 @@
+#include "pch.h"
+#include "fmod_manager.h"
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+namespace
+{
+    // Standard SCS event defaults per logical slot
+    const std::unordered_map<std::string, std::vector<std::string>>& get_default_slot_candidates()
+    {
+        static const std::unordered_map<std::string, std::vector<std::string>> table = {
+            {"engine", {"engine/engine", "engine"}},
+            {"exhaust", {"engine/exhaust", "exhaust"}},
+            {"turbo", {"engine/turbo", "turbo"}},
+            {"start_bad", {"engine/start_bad", "start_bad"}},
+            {"air_brake", {"interior/air_brake", "effects/air_brake", "brake/air_brake"}},
+            {"air_warning", {"interior/air_warning", "warnings/air_warning"}},
+            {"park_brake", {"interior/stick_park_brake", "interior/park_brake"}},
+            {"park_brake_off", {"interior/stick_park_brake_off", "interior/park_brake_off"}},
+            {"blinker_on", {"interior/blinker_on"}},
+            {"blinker_off", {"interior/blinker_off"}},
+            {"stick_blinker", {"interior/stick_blinker"}},
+            {"stick_blinker_off", {"interior/stick_blinker_off"}},
+            {"stick_retarder", {"interior/stick_retarder"}},
+            {"stick_high_beam", {"interior/stick_high_beam"}},
+            {"stick_lights", {"interior/stick_lights"}},
+            {"stick_wipers", {"interior/stick_wipers"}},
+            {"stick_hazard_warning", {"interior/stick_hazard_warning"}},
+            {"stick_light_horn", {"interior/stick_light_horn"}},
+            {"window_move", {"interior/window_move"}},
+            {"window_click", {"interior/window_click"}},
+            {"horn", {"horn/horn", "interior/horn"}},
+            {"air_horn", {"horn/air_horn"}},
+            {"reverse", {"effects/reverse", "exterior/reverse"}},
+            {"warning_generic", {"interior/warning", "warnings/warning"}}
+        };
+        return table;
+    }
+
+    // Substring heuristics for non-standard mod packs (e.g. Max2712 engine_dc13 / engine_dc16 / exhaust_v8)
+    const std::unordered_map<std::string, std::vector<std::string>>& get_heuristic_slot_tokens()
+    {
+        static const std::unordered_map<std::string, std::vector<std::string>> heuristics = {
+            {"engine", {"engine/engine_", "engine_dc", "engine_v8", "engine_d", "engine/motor", "/engine"}},
+            {"exhaust", {"engine/exhaust_", "exhaust_v8", "exhaust_straight", "/exhaust"}},
+            {"turbo", {"engine/turbo_", "turbo_custom", "turbo_whistle", "/turbo"}}
+        };
+        return heuristics;
+    }
+}
+
+fmod_manager::fmod_manager(const scs_log_t scs_log, const std::string& game_id)
+    : scs_log_(scs_log)
+    , game_id_(game_id)
+{
+}
+
+fmod_manager::~fmod_manager()
+{
+    write_runtime_status(false);
+    unload_mod_banks();
+    release_dsp_chain();
+
+    if (master_bank_ != nullptr)
+    {
+        master_bank_->unload();
+        master_bank_ = nullptr;
+    }
+    if (system_ != nullptr)
+    {
+        system_->release();
+        system_ = nullptr;
+    }
+    CoUninitialize();
+}
+
+std::string fmod_manager::normalize_event_path(const std::string& raw)
+{
+    std::string s = common::trim(raw);
+    const std::string prefix = "event:/";
+    if (s.size() >= prefix.size() && common::to_lower(s.substr(0, prefix.size())) == prefix)
+    {
+        s = s.substr(prefix.size());
+    }
+    return s;
+}
+
+bool fmod_manager::match_event_target(const std::string& target,
+                                      const std::unordered_map<std::string, std::string>& bank_events,
+                                      std::string& out_matched_key)
+{
+    const std::string norm_target = normalize_event_path(target);
+    if (norm_target.empty()) return false;
+
+    // 1. Exact path match
+    if (bank_events.find(norm_target) != bank_events.end())
+    {
+        out_matched_key = norm_target;
+        return true;
+    }
+
+    // 2. Case-insensitive full path or leaf name match (e.g. "engine_dc16" -> "engine/engine_dc16")
+    const std::string lower_target = common::to_lower(norm_target);
+    for (const auto& [ev_path, _guid] : bank_events)
+    {
+        const std::string lower_ev = common::to_lower(ev_path);
+        if (lower_ev == lower_target)
+        {
+            out_matched_key = ev_path;
+            return true;
+        }
+        const auto slash = lower_ev.find_last_of('/');
+        const std::string leaf = (slash == std::string::npos) ? lower_ev : lower_ev.substr(slash + 1);
+        if (leaf == lower_target)
+        {
+            out_matched_key = ev_path;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void fmod_manager::refresh_audio_drivers()
+{
+    drivers_.clear();
+    if (core_system_ == nullptr) return;
+
+    int driver_count = 0;
+    if (core_system_->getNumDrivers(&driver_count) != FMOD_OK) return;
+
+    for (int i = 0; i < driver_count; ++i)
+    {
+        char device_name[256] = {0};
+        if (core_system_->getDriverInfo(i, device_name, sizeof(device_name), nullptr, nullptr, nullptr, nullptr) == FMOD_OK)
+        {
+            drivers_.push_back({i, std::string(device_name)});
+            std::string msg = "[TS-Sound-Studio] Output device[" + std::to_string(i) + "]: " + device_name;
+            scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+        }
+    }
+    core_system_->getDriver(&current_driver_index_);
+}
+
+void fmod_manager::apply_audio_device()
+{
+    if (core_system_ == nullptr || config == nullptr) return;
+
+    int driver_count = 0;
+    if (core_system_->getNumDrivers(&driver_count) != FMOD_OK || driver_count <= 0) return;
+
+    int target_index = -1;
+
+    // Prefer matching by device name if specified (resilient to index changes across boots)
+    if (!config->audio_device_name.empty())
+    {
+        const std::string wanted = common::to_lower(config->audio_device_name);
+        for (int i = 0; i < driver_count; ++i)
+        {
+            char device_name[256] = {0};
+            if (core_system_->getDriverInfo(i, device_name, sizeof(device_name), nullptr, nullptr, nullptr, nullptr) == FMOD_OK)
+            {
+                const std::string cand = common::to_lower(device_name);
+                if (cand == wanted || cand.find(wanted) != std::string::npos || wanted.find(cand) != std::string::npos)
+                {
+                    target_index = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (target_index < 0 && config->audio_device_index >= 0 && config->audio_device_index < driver_count)
+    {
+        target_index = config->audio_device_index;
+    }
+
+    if (target_index < 0)
+    {
+        target_index = 0;
+    }
+
+    if (target_index != current_driver_index_)
+    {
+        const FMOD_RESULT res = core_system_->setDriver(target_index);
+        if (res == FMOD_OK)
+        {
+            current_driver_index_ = target_index;
+            std::string msg = "[TS-Sound-Studio] Switched FMOD output driver to index " + std::to_string(target_index);
+            scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+            status_dirty_ = true;
+        }
+        else
+        {
+            std::string msg = std::string("[TS-Sound-Studio] Failed to switch FMOD driver: ") + FMOD_ErrorString(res);
+            scs_log_(SCS_LOG_TYPE_warning, msg.c_str());
+        }
+    }
+}
+
+void fmod_manager::setup_dsp_chain()
+{
+    if (core_system_ == nullptr) return;
+
+    if (core_system_->getMasterChannelGroup(&master_channel_group_) != FMOD_OK || master_channel_group_ == nullptr)
+    {
+        scs_log_(SCS_LOG_TYPE_warning, "[TS-Sound-Studio] Could not obtain FMOD Master ChannelGroup for DSP EQ");
+        return;
+    }
+
+    // 1. 3-Band EQ (Bass Gain + Crossover + Open-Window Bass Comp & Mid/High Smoothing)
+    if (core_system_->createDSPByType(FMOD_DSP_TYPE_THREE_EQ, &dsp_three_eq_) == FMOD_OK && dsp_three_eq_ != nullptr)
+    {
+        dsp_three_eq_->setParameterInt(FMOD_DSP_THREE_EQ_CROSSOVERSLOPE, FMOD_DSP_THREE_EQ_CROSSOVERSLOPE_24DB);
+        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHCROSSOVER, 2800.0f);
+        master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_three_eq_);
+    }
+
+    // 2. Multiband Parametric Resonance Filter ("Tin Can" open-window resonance suppressor + warm low shelf)
+    if (core_system_->createDSPByType(FMOD_DSP_TYPE_MULTIBAND_EQ, &dsp_resonance_eq_) == FMOD_OK && dsp_resonance_eq_ != nullptr)
+    {
+        // Band A: Peaking cut around 1850 Hz (metallic/hollow window resonance)
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_PEAKING);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 1850.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 2.2f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, 0.0f);
+
+        // Band B: Peaking cut around 3500 Hz (harsh tinny hiss)
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_PEAKING);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 3500.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 1.9f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, 0.0f);
+
+        // Band C: Low-shelf warm compensation when windows are open
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWSHELF);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, 140.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_Q, 0.707f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, 0.0f);
+
+        master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_resonance_eq_);
+    }
+
+    update_dsp_parameters();
+    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (THREE_EQ + Resonance Filter) initialized");
+}
+
+void fmod_manager::release_dsp_chain()
+{
+    if (master_channel_group_ != nullptr)
+    {
+        if (dsp_three_eq_ != nullptr)
+        {
+            master_channel_group_->removeDSP(dsp_three_eq_);
+            dsp_three_eq_->release();
+            dsp_three_eq_ = nullptr;
+        }
+        if (dsp_resonance_eq_ != nullptr)
+        {
+            master_channel_group_->removeDSP(dsp_resonance_eq_);
+            dsp_resonance_eq_->release();
+            dsp_resonance_eq_ = nullptr;
+        }
+        master_channel_group_ = nullptr;
+    }
+}
+
+void fmod_manager::update_dsp_parameters()
+{
+    if (config == nullptr) return;
+
+    const auto& d = config->dsp;
+    const float win = (d.window_open_override >= 0.0f)
+                          ? std::clamp(d.window_open_override, 0.0f, 1.0f)
+                          : std::clamp(current_window_open_, 0.0f, 1.0f);
+
+    if (dsp_three_eq_ != nullptr)
+    {
+        dsp_three_eq_->setBypass(!d.enabled);
+        if (d.enabled)
+        {
+            const float low_gain = std::clamp(d.bass_gain_db + win * d.window_bass_comp_db, -80.0f, 10.0f);
+            const float mid_gain = std::clamp(-win * d.tin_can_cut_db * 0.55f, -80.0f, 10.0f);
+            const float high_gain = std::clamp(-win * d.tin_can_cut_db * 0.40f, -80.0f, 10.0f);
+            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWGAIN, low_gain);
+            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_MIDGAIN, mid_gain);
+            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHGAIN, high_gain);
+            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWCROSSOVER, std::clamp(d.low_crossover_hz, 60.0f, 600.0f));
+        }
+    }
+
+    if (dsp_resonance_eq_ != nullptr)
+    {
+        dsp_resonance_eq_->setBypass(!d.enabled);
+        if (d.enabled)
+        {
+            const float cut_a = std::clamp(-win * d.tin_can_cut_db, -30.0f, 0.0f);
+            const float cut_b = std::clamp(-win * d.tin_can_cut_db * 0.75f, -30.0f, 0.0f);
+            const float shelf_c = std::clamp(win * d.window_bass_comp_db * 0.50f, 0.0f, 12.0f);
+            const float shelf_freq = std::clamp(d.low_crossover_hz * 0.65f, 50.0f, 300.0f);
+
+            dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, cut_a);
+            dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, cut_b);
+            dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, shelf_freq);
+            dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, shelf_c);
+        }
+    }
+}
+
+bool fmod_manager::init()
+{
+    const HRESULT co_res = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (co_res != S_OK && co_res != S_FALSE && co_res != RPC_E_CHANGED_MODE)
+    {
+        scs_log_(SCS_LOG_TYPE_error, "[TS-Sound-Studio] CoInitializeEx failed");
+        return false;
+    }
+
+    plugin_files_dir_ = fs::current_path() / "plugins" / "ts-fmod-plugin";
+    std::error_code ec;
+    fs::create_directories(plugin_files_dir_, ec);
+
+    FMOD_RESULT res = FMOD::Studio::System::create(&system_);
+    if (res != FMOD_OK)
+    {
+        scs_log_(SCS_LOG_TYPE_error, (std::string("[TS-Sound-Studio] Could not create FMOD system: ") + FMOD_ErrorString(res)).c_str());
+        return false;
+    }
+
+    res = system_->initialize(128, FMOD_STUDIO_INIT_NORMAL, FMOD_INIT_NORMAL, nullptr);
+    if (res != FMOD_OK)
+    {
+        scs_log_(SCS_LOG_TYPE_error, (std::string("[TS-Sound-Studio] Could not initialize FMOD: ") + FMOD_ErrorString(res)).c_str());
+        return false;
+    }
+
+    res = system_->getCoreSystem(&core_system_);
+    if (res != FMOD_OK || core_system_ == nullptr)
+    {
+        scs_log_(SCS_LOG_TYPE_error, (std::string("[TS-Sound-Studio] Could not get FMOD core system: ") + FMOD_ErrorString(res)).c_str());
+        return false;
+    }
+
+    config = std::make_unique<::config>(scs_log_, plugin_files_dir_);
+    config->load_config();
+    runtime_muted_ = config->plugin_muted;
+    runtime_dimmed_ = config->plugin_dimmed;
+
+    refresh_audio_drivers();
+    apply_audio_device();
+    setup_dsp_chain();
+
+    // Load master.bank (required by FMOD Studio bus hierarchy)
+    const fs::path master_bank_path = plugin_files_dir_ / "master.bank";
+    if (fs::exists(master_bank_path))
+    {
+        res = system_->loadBankFile(master_bank_path.u8string().c_str(), FMOD_STUDIO_LOAD_BANK_NORMAL, &master_bank_);
+        if (res != FMOD_OK)
+        {
+            scs_log_(SCS_LOG_TYPE_error, (std::string("[TS-Sound-Studio] Failed to load master.bank: ") + FMOD_ErrorString(res)).c_str());
+            return false;
+        }
+    }
+    else
+    {
+        scs_log_(SCS_LOG_TYPE_warning, "[TS-Sound-Studio] master.bank not found in plugins/ts-fmod-plugin — waiting for manager setup");
+    }
+
+    reload_banks_for_current_truck();
+    capture_file_mtimes();
+    last_reload_check_ = std::chrono::steady_clock::now();
+    last_status_write_ = last_reload_check_;
+    write_runtime_status(true);
+
+    return true;
+}
+
+std::vector<std::string> fmod_manager::read_selected_banks_txt() const
+{
+    std::vector<std::string> result;
+    const fs::path selected_path = plugin_files_dir_ / "selected.bank.txt";
+    if (!fs::exists(selected_path)) return result;
+
+    std::ifstream in(selected_path);
+    std::string line;
+    while (std::getline(in, line))
+    {
+        line = common::trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        // Strip trailing .bank if user wrote it
+        if (line.size() > 5 && common::to_lower(line.substr(line.size() - 5)) == ".bank")
+        {
+            line = line.substr(0, line.size() - 5);
+        }
+        result.push_back(line);
+    }
+    return result;
+}
+
+std::vector<std::string> fmod_manager::resolve_banks_for_truck(std::string& out_profile_key) const
+{
+    if (config != nullptr)
+    {
+        // 1. Exact truck_id profile (e.g. "daf.xf", "scania.s_2016", "volvo.fh16_2012")
+        if (!current_truck_id_.empty())
+        {
+            const std::string tid = common::to_lower(current_truck_id_);
+            const auto it = config->truck_profiles.find(tid);
+            if (it != config->truck_profiles.end() && !it->second.empty())
+            {
+                out_profile_key = tid;
+                return it->second;
+            }
+        }
+        // 2. Brand ID fallback (e.g. "daf", "scania", "volvo")
+        if (!current_truck_brand_id_.empty())
+        {
+            const std::string bid = common::to_lower(current_truck_brand_id_);
+            const auto it = config->truck_profiles.find(bid);
+            if (it != config->truck_profiles.end() && !it->second.empty())
+            {
+                out_profile_key = bid;
+                return it->second;
+            }
+        }
+        // 3. Global default_banks from config.json
+        if (!config->default_banks.empty())
+        {
+            out_profile_key = "default";
+            return config->default_banks;
+        }
+    }
+
+    // 4. Backward-compatible selected.bank.txt
+    out_profile_key = "default";
+    return read_selected_banks_txt();
+}
+
+void fmod_manager::unload_mod_banks()
+{
+    for (auto& [name, ev] : fmod_events_map_)
+    {
+        ev.release();
+    }
+    fmod_events_map_.clear();
+    logical_slot_map_.clear();
+    fmod_busses_map_.clear();
+
+    for (auto* bank : loaded_mod_banks_)
+    {
+        if (bank != nullptr)
+        {
+            bank->unload();
+        }
+    }
+    loaded_mod_banks_.clear();
+    loaded_bank_names_.clear();
+
+    if (system_ != nullptr)
+    {
+        system_->flushCommands();
+    }
+}
+
+void fmod_manager::load_guids_for_bank(const std::string& bank_name)
+{
+    const fs::path guids_path = plugin_files_dir_ / (bank_name + ".bank.guids");
+    if (!fs::exists(guids_path))
+    {
+        std::string msg = "[TS-Sound-Studio] Missing .bank.guids file for bank '" + bank_name + "'";
+        scs_log_(SCS_LOG_TYPE_warning, msg.c_str());
+        return;
+    }
+
+    std::ifstream file(guids_path);
+    if (!file.is_open()) return;
+
+    std::unordered_map<std::string, std::string> bank_events;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        // Strip UTF-8 BOM if present
+        if (line.size() >= 3 &&
+            static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB &&
+            static_cast<unsigned char>(line[2]) == 0xBF)
+        {
+            line = line.substr(3);
+        }
+        line = common::trim(line);
+        if (line.empty()) continue;
+
+        const auto ws_pos = line.find_first_of(" \t");
+        if (ws_pos == std::string::npos) continue;
+
+        const std::string s_guid = common::trim(line.substr(0, ws_pos));
+        const std::string channel_path = common::trim(line.substr(ws_pos + 1));
+
+        if (channel_path.rfind("event:/", 0) == 0)
+        {
+            const std::string ev_name = channel_path.substr(7);
+            bank_events[ev_name] = s_guid;
+
+            // Later banks take priority over earlier banks for duplicate event paths
+            auto existing = fmod_events_map_.find(ev_name);
+            if (existing != fmod_events_map_.end())
+            {
+                existing->second.release();
+                fmod_events_map_.erase(existing);
+            }
+
+            fmod_event ev(system_, s_guid);
+            if (ev.create_event_instance() == FMOD_OK)
+            {
+                fmod_events_map_.emplace(ev_name, ev);
+            }
+            else
+            {
+                std::string msg = "[TS-Sound-Studio] Could not create instance for event '" + ev_name + "'";
+                scs_log_(SCS_LOG_TYPE_warning, msg.c_str());
+            }
+        }
+        else if (channel_path.rfind("bus:/", 0) == 0)
+        {
+            const std::string bus_name = channel_path.substr(5);
+            if (fmod_busses_map_.find(bus_name) == fmod_busses_map_.end())
+            {
+                FMOD_GUID guid = common::get_guid(s_guid);
+                FMOD::Studio::Bus* bus = nullptr;
+                if (system_->getBusByID(&guid, &bus) == FMOD_OK && bus != nullptr)
+                {
+                    fmod_busses_map_[bus_name] = bus;
+                }
+            }
+        }
+    }
+
+    resolve_slot_for_bank(bank_name, bank_events);
+}
+
+void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
+                                         const std::unordered_map<std::string, std::string>& bank_events)
+{
+    // 1. Explicit custom event_mapping from config.json for this bank (e.g. Max2712 engine_dc16, exhaust_v8, turbo_custom)
+    if (config != nullptr)
+    {
+        auto apply_map = [&](const std::unordered_map<std::string, std::string>& mapping) {
+            for (const auto& [slot, target] : mapping)
+            {
+                std::string matched;
+                if (match_event_target(target, bank_events, matched))
+                {
+                    logical_slot_map_[slot] = matched;
+                    std::string msg = "[TS-Sound-Studio] Mapped slot '" + slot + "' -> '" + matched + "' (bank: " + bank_name + ")";
+                    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+                }
+            }
+        };
+
+        const auto global_it = config->event_mapping.find("*");
+        if (global_it != config->event_mapping.end())
+        {
+            apply_map(global_it->second);
+        }
+
+        const auto bank_it = config->event_mapping.find(bank_name);
+        if (bank_it != config->event_mapping.end())
+        {
+            apply_map(bank_it->second);
+        }
+    }
+
+    // 2. Standard SCS event names (only if not explicitly overridden by this bank's event_mapping)
+    const bool has_explicit_bank_map = (config != nullptr && config->event_mapping.count(bank_name) > 0);
+    for (const auto& [slot, candidates] : get_default_slot_candidates())
+    {
+        if (has_explicit_bank_map && config->event_mapping.at(bank_name).count(slot) > 0)
+        {
+            continue;
+        }
+        for (const auto& cand : candidates)
+        {
+            std::string matched;
+            if (match_event_target(cand, bank_events, matched))
+            {
+                logical_slot_map_[slot] = matched;
+                break;
+            }
+        }
+    }
+
+    // 3. Smart heuristic fallback for non-standard packs when no explicit mapping exists yet
+    for (const auto& [slot, tokens] : get_heuristic_slot_tokens())
+    {
+        if (has_explicit_bank_map && config->event_mapping.at(bank_name).count(slot) > 0)
+        {
+            continue;
+        }
+        // Only apply heuristic if this bank didn't already bind via standard names
+        bool standard_found = false;
+        const auto& std_cands = get_default_slot_candidates().at(slot);
+        for (const auto& c : std_cands)
+        {
+            if (bank_events.count(c) > 0)
+            {
+                standard_found = true;
+                break;
+            }
+        }
+        if (standard_found) continue;
+
+        for (const auto& [ev_path, _guid] : bank_events)
+        {
+            const std::string lower_ev = common::to_lower(ev_path);
+            bool hit = false;
+            for (const auto& tok : tokens)
+            {
+                if (lower_ev.find(tok) != std::string::npos)
+                {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit)
+            {
+                logical_slot_map_[slot] = ev_path;
+                std::string msg = "[TS-Sound-Studio] Auto-detected non-standard slot '" + slot + "' -> '" + ev_path + "'";
+                scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+                break;
+            }
+        }
+    }
+}
+
+bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
+{
+    if (system_ == nullptr) return false;
+
+    for (const auto& bank_name : bank_names)
+    {
+        const fs::path bank_path = plugin_files_dir_ / (bank_name + ".bank");
+        if (!fs::exists(bank_path))
+        {
+            std::string msg = "[TS-Sound-Studio] Bank file not found: " + bank_name + ".bank";
+            scs_log_(SCS_LOG_TYPE_warning, msg.c_str());
+            continue;
+        }
+
+        FMOD::Studio::Bank* bank = nullptr;
+        const FMOD_RESULT res = system_->loadBankFile(bank_path.u8string().c_str(), FMOD_STUDIO_LOAD_BANK_NORMAL, &bank);
+        if (res != FMOD_OK)
+        {
+            std::string msg = "[TS-Sound-Studio] Failed to load bank '" + bank_name + "': " + FMOD_ErrorString(res);
+            scs_log_(SCS_LOG_TYPE_error, msg.c_str());
+            continue;
+        }
+
+        loaded_mod_banks_.push_back(bank);
+        loaded_bank_names_.push_back(bank_name);
+        load_guids_for_bank(bank_name);
+
+        std::string msg = "[TS-Sound-Studio] Loaded bank: " + bank_name;
+        scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+    }
+
+    // Ensure master bus ("") is registered even if not listed in mod guids
+    if (fmod_busses_map_.find("") == fmod_busses_map_.end())
+    {
+        FMOD::Studio::Bus* root_bus = nullptr;
+        if (system_->getBus("bus:/", &root_bus) == FMOD_OK && root_bus != nullptr)
+        {
+            fmod_busses_map_[""] = root_bus;
+        }
+    }
+
+    apply_category_volumes();
+    status_dirty_ = true;
+    return true;
+}
+
+void fmod_manager::reload_banks_for_current_truck()
+{
+    std::string profile_key;
+    const auto banks = resolve_banks_for_truck(profile_key);
+
+    unload_mod_banks();
+    active_profile_key_ = profile_key;
+    load_bank_list(banks);
+
+    // If engine is currently running, restart engine/exhaust/turbo events seamlessly after hot-reload
+    if (engine_running_active_)
+    {
+        set_slot_parameter("engine", "play", 1.0f);
+        set_slot_parameter("exhaust", "play", 1.0f);
+        set_slot_parameter("turbo", "play", 1.0f);
+        set_slot_state("engine", true);
+        set_slot_state("exhaust", true);
+        set_slot_state("turbo", true);
+    }
+
+    std::string msg = "[TS-Sound-Studio] Active audio profile: '" + active_profile_key_ +
+                      "' (" + std::to_string(loaded_bank_names_.size()) + " bank(s) loaded)";
+    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+}
+
+void fmod_manager::apply_category_volumes()
+{
+    if (config == nullptr) return;
+    const auto& v = config->volumes;
+
+    // FMOD Studio buses
+    set_bus_volume("outside/exterior/truck_engine", v.engine);
+    set_bus_volume("outside/exterior/truck_exhaust", v.exhaust);
+    set_bus_volume("outside/exterior/truck_turbo", v.turbo);
+    set_bus_volume("outside/exterior/truck_effects", v.brakes);
+    set_bus_volume("outside/exterior/truck_noise", v.environment);
+    set_bus_volume("cabin/interior", v.interior);
+    set_bus_volume("game/navigation", v.navigation);
+    set_bus_volume("game/ui", v.warnings);
+
+    // Environment / exterior attenuation when windows are closed vs open
+    const float win = (config->dsp.window_open_override >= 0.0f)
+                          ? std::clamp(config->dsp.window_open_override, 0.0f, 1.0f)
+                          : std::clamp(current_window_open_, 0.0f, 1.0f);
+    const float ext_gain = v.environment + (1.0f - v.environment) * win;
+    set_bus_volume("outside", ext_gain);
+    set_bus_volume("exterior", ext_gain);
+
+    // Per-event instance gains so mods without dedicated sub-buses still honor every slider
+    auto set_slot_vol = [&](const std::string& slot, float gain) {
+        if (auto* ev = get_slot_event(slot))
+        {
+            ev->set_volume(gain);
+        }
+    };
+
+    set_slot_vol("engine", v.engine);
+    set_slot_vol("start_bad", v.engine);
+    set_slot_vol("exhaust", v.exhaust);
+    set_slot_vol("turbo", v.turbo);
+
+    set_slot_vol("air_brake", v.brakes);
+    set_slot_vol("park_brake", v.brakes);
+    set_slot_vol("park_brake_off", v.brakes);
+    set_slot_vol("stick_retarder", v.brakes);
+
+    set_slot_vol("blinker_on", v.interior);
+    set_slot_vol("blinker_off", v.interior);
+    set_slot_vol("stick_blinker", v.interior);
+    set_slot_vol("stick_blinker_off", v.interior);
+    set_slot_vol("stick_high_beam", v.interior);
+    set_slot_vol("stick_lights", v.interior);
+    set_slot_vol("stick_wipers", v.interior);
+    set_slot_vol("stick_hazard_warning", v.interior);
+    set_slot_vol("stick_light_horn", v.interior);
+    set_slot_vol("window_move", v.interior);
+    set_slot_vol("window_click", v.interior);
+
+    set_slot_vol("air_warning", v.warnings);
+    set_slot_vol("warning_generic", v.warnings);
+    set_slot_vol("reverse", v.warnings);
+}
+
+void fmod_manager::update_master_gain(const float dt)
+{
+    if (config == nullptr) return;
+
+    const bool should_fade_mute = config->auto_mute_pause_alttab && (game_paused_ || !window_focused_);
+    const float target_focus_gain = should_fade_mute ? 0.0f : 1.0f;
+
+    // Smooth ~250ms fade-out / fade-in
+    constexpr float fade_rate = 4.0f;
+    const float step = std::clamp(dt, 0.001f, 0.1f) * fade_rate;
+    if (focus_fade_gain_ < target_focus_gain)
+    {
+        focus_fade_gain_ = std::min(target_focus_gain, focus_fade_gain_ + step);
+    }
+    else if (focus_fade_gain_ > target_focus_gain)
+    {
+        focus_fade_gain_ = std::max(target_focus_gain, focus_fade_gain_ - step);
+    }
+
+    float effective_master = config->volumes.master * focus_fade_gain_;
+
+    if (runtime_muted_)
+    {
+        effective_master = 0.0f;
+    }
+    else if (runtime_dimmed_)
+    {
+        const float dim_factor = std::clamp(1.0f - (config->dim_percent / 100.0f), 0.05f, 1.0f);
+        effective_master *= dim_factor;
+    }
+
+    // Apply to both Studio root bus and Core master channel group for instant reliable silencing
+    set_bus_volume("", effective_master);
+    if (master_channel_group_ != nullptr)
+    {
+        master_channel_group_->setVolume(runtime_muted_ ? 0.0f : 1.0f);
+    }
+}
+
+void fmod_manager::set_game_paused(const bool paused)
+{
+    if (game_paused_ != paused)
+    {
+        game_paused_ = paused;
+        status_dirty_ = true;
+    }
+}
+
+void fmod_manager::set_window_focused(const bool focused)
+{
+    if (window_focused_ != focused)
+    {
+        window_focused_ = focused;
+        status_dirty_ = true;
+    }
+}
+
+void fmod_manager::toggle_mute()
+{
+    set_muted(!runtime_muted_);
+}
+
+void fmod_manager::toggle_dim()
+{
+    set_dimmed(!runtime_dimmed_);
+}
+
+void fmod_manager::set_muted(const bool muted)
+{
+    if (runtime_muted_ != muted)
+    {
+        runtime_muted_ = muted;
+        std::string msg = std::string("[TS-Sound-Studio] Global Mute: ") + (runtime_muted_ ? "ON" : "OFF");
+        scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+        status_dirty_ = true;
+    }
+}
+
+void fmod_manager::set_dimmed(const bool dimmed)
+{
+    if (runtime_dimmed_ != dimmed)
+    {
+        runtime_dimmed_ = dimmed;
+        std::string msg = std::string("[TS-Sound-Studio] Quiet Mode (Dim): ") + (runtime_dimmed_ ? "ON" : "OFF");
+        scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+        status_dirty_ = true;
+    }
+}
+
+void fmod_manager::set_window_positions(const float left, const float right)
+{
+    wnd_left_ = std::clamp(left, 0.0f, 1.0f);
+    wnd_right_ = std::clamp(right, 0.0f, 1.0f);
+    const float open_factor = std::max(wnd_left_, wnd_right_);
+
+    set_global_parameter("wnd_left", wnd_left_);
+    set_global_parameter("wnd_right", wnd_right_);
+
+    if (!common::cmpf(open_factor, current_window_open_, 0.002f))
+    {
+        current_window_open_ = open_factor;
+        update_dsp_parameters();
+        apply_category_volumes();
+    }
+}
+
+void fmod_manager::on_truck_changed(const std::string& truck_id,
+                                    const std::string& brand_id,
+                                    const std::string& brand,
+                                    const std::string& name)
+{
+    const bool identity_changed = (truck_id != current_truck_id_ || brand_id != current_truck_brand_id_);
+    current_truck_id_ = truck_id;
+    current_truck_brand_id_ = brand_id;
+    current_truck_brand_ = brand;
+    current_truck_name_ = name;
+    status_dirty_ = true;
+
+    if (!identity_changed) return;
+
+    std::string msg = "[TS-Sound-Studio] Detected truck: " + brand + " " + name +
+                      " (id='" + truck_id + "', brand_id='" + brand_id + "')";
+    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+
+    std::string next_profile;
+    const auto next_banks = resolve_banks_for_truck(next_profile);
+    if (next_banks != loaded_bank_names_ || next_profile != active_profile_key_)
+    {
+        reload_banks_for_current_truck();
+    }
+}
+
+fmod_event* fmod_manager::get_slot_event(const std::string& slot_or_path)
+{
+    const auto slot_it = logical_slot_map_.find(slot_or_path);
+    if (slot_it != logical_slot_map_.end())
+    {
+        const auto ev_it = fmod_events_map_.find(slot_it->second);
+        if (ev_it != fmod_events_map_.end())
+        {
+            return &ev_it->second;
+        }
+    }
+
+    const auto raw_it = fmod_events_map_.find(slot_or_path);
+    if (raw_it != fmod_events_map_.end())
+    {
+        return &raw_it->second;
+    }
+    return nullptr;
+}
+
+FMOD::Studio::Bus* fmod_manager::get_bus(const char* name)
+{
+    const auto it = fmod_busses_map_.find(name);
+    return (it == fmod_busses_map_.end()) ? nullptr : it->second;
+}
+
+FMOD_RESULT fmod_manager::set_global_parameter(const char* param_name, const float value) const
+{
+    if (system_ == nullptr) return FMOD_ERR_NOTREADY;
+    return system_->setParameterByName(param_name, value);
+}
+
+FMOD_RESULT fmod_manager::set_slot_parameter(const std::string& slot_or_path, const char* param_name, const float value)
+{
+    auto* ev = get_slot_event(slot_or_path);
+    if (ev == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
+    return ev->set_parameter_by_name(param_name, value);
+}
+
+FMOD_RESULT fmod_manager::set_slot_state(const std::string& slot_or_path, const bool state, const bool only_when_stopped)
+{
+    auto* ev = get_slot_event(slot_or_path);
+    if (ev == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
+
+    FMOD_STUDIO_PLAYBACK_STATE playback_state = FMOD_STUDIO_PLAYBACK_STOPPED;
+    ev->get_playback_state(&playback_state);
+    if (playback_state != FMOD_STUDIO_PLAYBACK_STOPPED && only_when_stopped)
+    {
+        return FMOD_OK;
+    }
+    return state ? ev->start() : ev->stop(FMOD_STUDIO_STOP_ALLOWFADEOUT);
+}
+
+FMOD_RESULT fmod_manager::set_bus_volume(const char* bus_name, const float value)
+{
+    auto* bus = get_bus(bus_name);
+    if (bus == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
+    return bus->setVolume(value);
+}
+
+FMOD_RESULT fmod_manager::pause_bus(const char* bus_name, const bool state)
+{
+    auto* bus = get_bus(bus_name);
+    if (bus == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
+    return bus->setPaused(state);
+}
+
+void fmod_manager::capture_file_mtimes()
+{
+    std::error_code ec;
+    const fs::path cfg = plugin_files_dir_ / "config.json";
+    if (fs::exists(cfg, ec))
+    {
+        config_mtime_ = fs::last_write_time(cfg, ec);
+        has_config_mtime_ = !ec;
+    }
+    const fs::path sel = plugin_files_dir_ / "selected.bank.txt";
+    if (fs::exists(sel, ec))
+    {
+        selected_banks_mtime_ = fs::last_write_time(sel, ec);
+        has_selected_mtime_ = !ec;
+    }
+    const fs::path trig = plugin_files_dir_ / "reload.trigger";
+    if (fs::exists(trig, ec))
+    {
+        reload_trigger_mtime_ = fs::last_write_time(trig, ec);
+        has_trigger_mtime_ = !ec;
+    }
+}
+
+bool fmod_manager::has_files_changed()
+{
+    std::error_code ec;
+    bool changed = false;
+
+    const fs::path cfg = plugin_files_dir_ / "config.json";
+    if (fs::exists(cfg, ec))
+    {
+        const auto t = fs::last_write_time(cfg, ec);
+        if (!ec && (!has_config_mtime_ || t != config_mtime_))
+        {
+            config_mtime_ = t;
+            has_config_mtime_ = true;
+            changed = true;
+        }
+    }
+
+    const fs::path sel = plugin_files_dir_ / "selected.bank.txt";
+    if (fs::exists(sel, ec))
+    {
+        const auto t = fs::last_write_time(sel, ec);
+        if (!ec && (!has_selected_mtime_ || t != selected_banks_mtime_))
+        {
+            selected_banks_mtime_ = t;
+            has_selected_mtime_ = true;
+            changed = true;
+        }
+    }
+
+    const fs::path trig = plugin_files_dir_ / "reload.trigger";
+    if (fs::exists(trig, ec))
+    {
+        const auto t = fs::last_write_time(trig, ec);
+        if (!ec && (!has_trigger_mtime_ || t != reload_trigger_mtime_))
+        {
+            reload_trigger_mtime_ = t;
+            has_trigger_mtime_ = true;
+            changed = true;
+        }
+    }
+
+    return changed;
+}
+
+void fmod_manager::check_hot_reload()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_reload_check_).count() < 1000)
+    {
+        return;
+    }
+    last_reload_check_ = now;
+
+    if (!has_files_changed()) return;
+
+    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Detected config/bank change — hot-reloading...");
+
+    const auto prev_mapping = config->event_mapping;
+    const bool prev_cfg_muted = config->plugin_muted;
+    const bool prev_cfg_dimmed = config->plugin_dimmed;
+
+    if (config->load_config())
+    {
+        // Only overwrite runtime mute/dim if config.json explicitly changed them (so in-game hotkeys persist)
+        if (config->plugin_muted != prev_cfg_muted)
+        {
+            runtime_muted_ = config->plugin_muted;
+        }
+        if (config->plugin_dimmed != prev_cfg_dimmed)
+        {
+            runtime_dimmed_ = config->plugin_dimmed;
+        }
+
+        apply_audio_device();
+        apply_category_volumes();
+        update_dsp_parameters();
+
+        std::string next_profile;
+        const auto next_banks = resolve_banks_for_truck(next_profile);
+        const bool trigger_exists = fs::exists(plugin_files_dir_ / "reload.trigger");
+        if (next_banks != loaded_bank_names_ || next_profile != active_profile_key_ ||
+            config->event_mapping != prev_mapping || trigger_exists)
+        {
+            reload_banks_for_current_truck();
+            if (trigger_exists)
+            {
+                std::error_code ec;
+                fs::remove(plugin_files_dir_ / "reload.trigger", ec);
+                has_trigger_mtime_ = false;
+            }
+        }
+
+        status_dirty_ = true;
+    }
+}
+
+void fmod_manager::write_runtime_status(const bool connected)
+{
+    if (plugin_files_dir_.empty()) return;
+
+    nlohmann::ordered_json j;
+    j["connected"] = connected;
+    j["plugin_version"] = common::plugin_version;
+    j["game_id"] = game_id_;
+    j["truck_id"] = current_truck_id_;
+    j["truck_brand_id"] = current_truck_brand_id_;
+    j["truck_brand"] = current_truck_brand_;
+    j["truck_name"] = current_truck_name_;
+    j["active_profile"] = active_profile_key_;
+    j["loaded_banks"] = loaded_bank_names_;
+    j["plugin_muted"] = runtime_muted_;
+    j["plugin_dimmed"] = runtime_dimmed_;
+    j["paused"] = game_paused_;
+    j["window_focused"] = window_focused_;
+    j["wnd_left"] = wnd_left_;
+    j["wnd_right"] = wnd_right_;
+    j["current_driver_index"] = current_driver_index_;
+
+    nlohmann::ordered_json dev_arr = nlohmann::ordered_json::array();
+    for (const auto& d : drivers_)
+    {
+        dev_arr.push_back({{"index", d.index}, {"name", d.name}});
+    }
+    j["output_devices"] = dev_arr;
+
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    j["timestamp"] = now_sec;
+
+    const fs::path tmp_path = plugin_files_dir_ / "runtime_status.json.tmp";
+    const fs::path final_path = plugin_files_dir_ / "runtime_status.json";
+
+    std::ofstream out(tmp_path, std::ios::trunc);
+    if (out.is_open())
+    {
+        out << j.dump(2);
+        out.close();
+        std::error_code ec;
+        fs::rename(tmp_path, final_path, ec);
+        if (ec)
+        {
+            fs::copy_file(tmp_path, final_path, fs::copy_options::overwrite_existing, ec);
+            fs::remove(tmp_path, ec);
+        }
+    }
+    status_dirty_ = false;
+}
+
+void fmod_manager::tick(const float dt, const bool engine_running)
+{
+    engine_running_active_ = engine_running;
+    check_hot_reload();
+    update_master_gain(dt);
+
+    if (system_ != nullptr)
+    {
+        system_->update();
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (status_dirty_ ||
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 1500)
+    {
+        last_status_write_ = now;
+        write_runtime_status(true);
+    }
+}
