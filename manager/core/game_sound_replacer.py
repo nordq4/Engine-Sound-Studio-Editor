@@ -352,3 +352,85 @@ def restore_stock_sounds(game: str, custom_docs_dir: Path | None = None) -> Repl
         msg = f"✓ Восстановлены стандартные звуки для {restored} профил(ей)."
 
     return ReplaceResult(restored, len(configs), msg, game_running=is_game_running)
+
+
+_SCS_KEY_TO_VK_NAME: dict[str, str] = {
+    "lbracket": "[",
+    "rbracket": "]",
+    "semicolon": ";",
+    "apostrophe": "'",
+    "comma": ",",
+    "period": ".",
+    "slash": "/",
+    "backslash": "\\",
+    "minus": "-",
+    "equal": "=",
+    "grave": "`",
+    "pgup": "PAGEUP",
+    "pgdn": "PAGEDOWN",
+    "home": "HOME",
+    "end": "END",
+    "ins": "INSERT",
+    "del": "DELETE",
+    "uarrow": "UP",
+    "darrow": "DOWN",
+    "larrow": "LEFT",
+    "rarrow": "RIGHT",
+    "num0": "NUMPAD0",
+    "num1": "NUMPAD1",
+    "num2": "NUMPAD2",
+    "num3": "NUMPAD3",
+    "num4": "NUMPAD4",
+    "num5": "NUMPAD5",
+    "num6": "NUMPAD6",
+    "num7": "NUMPAD7",
+    "num8": "NUMPAD8",
+    "num9": "NUMPAD9",
+    "numplus": "ADD",
+    "numminus": "SUBTRACT",
+    "nummultiply": "MULTIPLY",
+    "numdivide": "DIVIDE",
+    "numperiod": "DECIMAL",
+}
+
+
+def detect_window_keys_from_profiles(game: str, custom_docs_dir: Path | None = None) -> dict[str, str]:
+    """Read-only scan of ETS2/ATS controls.sii files to extract the user's bound window open/close keys."""
+    configs = find_profile_config_files(game, custom_docs_dir=custom_docs_dir)
+    control_files: list[Path] = []
+    for cfg in configs:
+        ctrl = cfg.parent / "controls.sii"
+        if ctrl.exists():
+            control_files.append(ctrl)
+
+    # Prefer the most recently modified profile
+    control_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+
+    scs_mix_map = {
+        "win_open_l": "window_left_open_key",
+        "win_close_l": "window_left_close_key",
+        "win_open_r": "window_right_open_key",
+        "win_close_r": "window_right_close_key",
+    }
+    found: dict[str, str] = {}
+
+    for ctrl in control_files:
+        try:
+            text = ctrl.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+        for scs_mix, dst_key in scs_mix_map.items():
+            if dst_key in found:
+                continue
+            m = re.search(rf"mix\s+{scs_mix}\s+`[^`]*keyboard\.([a-z0-9_]+)\?", text, re.IGNORECASE)
+            if m:
+                raw = m.group(1).lower()
+                mapped = _SCS_KEY_TO_VK_NAME.get(raw, raw.upper())
+                found[dst_key] = mapped
+
+        if len(found) >= 2:
+            break
+
+    return found
+

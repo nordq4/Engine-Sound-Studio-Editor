@@ -26,10 +26,11 @@ class fmod_manager
     std::vector<FMOD::Studio::Bank*> loaded_mod_banks_;
     std::vector<std::string> loaded_bank_names_;
 
-    // Software DSP chain on Core Master ChannelGroup
+    // Software DSP chain: Master Bass EQ + Dedicated Exterior Bus Cabin Muffling Filter
     FMOD::ChannelGroup* master_channel_group_ = nullptr;
+    FMOD::ChannelGroup* muffle_target_group_ = nullptr;
     FMOD::DSP* dsp_three_eq_ = nullptr;
-    FMOD::DSP* dsp_resonance_eq_ = nullptr;
+    FMOD::DSP* dsp_cabin_muffle_ = nullptr;
 
     scs_log_t scs_log_ = nullptr;
     std::filesystem::path plugin_files_dir_;
@@ -49,8 +50,11 @@ class fmod_manager
     bool window_focused_ = true;
     bool runtime_muted_ = false;
     bool runtime_dimmed_ = false;
+    bool camera_outside_ = false;
     float focus_fade_gain_ = 1.0f;
     float current_window_open_ = 0.0f;
+    float smooth_openness_ = 0.0f;
+    float smooth_interior_gain_ = 1.0f;
     float wnd_left_ = 0.0f;
     float wnd_right_ = 0.0f;
     bool engine_running_active_ = false;
@@ -76,7 +80,9 @@ class fmod_manager
     // Internal helpers
     void refresh_audio_drivers();
     void apply_audio_device();
+    void register_standard_scs_buses();
     void setup_dsp_chain();
+    void attach_cabin_muffle_dsp();
     void release_dsp_chain();
     void sanitize_master_bank_dsps(bool lock_buses = false);
     void unload_mod_banks();
@@ -92,6 +98,7 @@ class fmod_manager
                                    std::string& out_matched_key);
     void apply_category_volumes();
     void update_master_gain(float dt);
+    void update_acoustics(float dt);
     void update_dsp_parameters();
     void capture_file_mtimes();
     bool has_files_changed();
@@ -113,9 +120,13 @@ public:
     void set_dimmed(bool dimmed);
     bool is_muted() const { return runtime_muted_; }
     bool is_dimmed() const { return runtime_dimmed_; }
+    bool is_game_paused() const { return game_paused_; }
 
-    // Window state for DSP tin-can fix & FMOD params
+    // Camera & window state for single-path smooth cabin acoustics
+    void set_camera_outside(bool outside);
+    bool is_camera_outside() const { return camera_outside_; }
     void set_window_positions(float left, float right);
+    void toggle_windows_open();
     float get_window_left() const { return wnd_left_; }
     float get_window_right() const { return wnd_right_; }
 

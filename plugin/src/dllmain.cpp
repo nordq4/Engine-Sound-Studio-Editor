@@ -32,7 +32,9 @@ namespace
     // Hotkey edge tracking
     bool g_prev_mute_key = false;
     bool g_prev_dim_key = false;
+    bool g_prev_win_toggle_key = false;
     bool g_prev_win_moving = false;
+    bool g_prev_cam_keys[10] = {false};
 
     std::chrono::steady_clock::time_point g_last_frame_time{};
     bool g_has_frame_time = false;
@@ -50,6 +52,11 @@ namespace
     {
         if (vk <= 0) return false;
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+
+    bool is_modifier_held()
+    {
+        return is_key_pressed(VK_CONTROL) || is_key_pressed(VK_MENU) || is_key_pressed(VK_SHIFT);
     }
 
     bool should_engine_brake_sound_play()
@@ -82,10 +89,37 @@ namespace
         }
         g_prev_dim_key = dim_down;
 
-        // Optional window open/close key tracking (only while game is focused)
-        if (!is_current_process_focused()) return;
+        // Camera & window tracking ONLY while game is actively focused and unpaused
+        if (!is_current_process_focused() || g_fmod->is_game_paused()) return;
 
         const auto& dsp = g_fmod->config->dsp;
+
+        // 1. MP-safe Camera View Tracking:
+        //    Key '1' = Interior Cabin (warm muffled sound unless window is open)
+        //    Keys '2'..'8' & '0' = Chase / Top / Roof / Lean-Out / Bumper / Wheel / Cinematic / Free (full loud exterior)
+        if (dsp.camera_tracking && !is_modifier_held())
+        {
+            for (int digit = 0; digit <= 8; ++digit)
+            {
+                const bool down = is_key_pressed('0' + digit);
+                if (down && !g_prev_cam_keys[digit])
+                {
+                    g_fmod->set_camera_outside(digit != 1);
+                }
+                g_prev_cam_keys[digit] = down;
+            }
+        }
+
+        // 2. Single-button Window Toggle key (instant smooth ~0.26s morph between closed cab & open window)
+        const int w_tog = common::parse_virtual_key(dsp.window_toggle_key);
+        const bool w_tog_down = is_key_pressed(w_tog);
+        if (w_tog_down && !g_prev_win_toggle_key)
+        {
+            g_fmod->toggle_windows_open();
+        }
+        g_prev_win_toggle_key = w_tog_down;
+
+        // 3. Window open/close hold keys (mirrors ETS2/ATS in-game window bindings)
         const int wl_open = common::parse_virtual_key(dsp.window_left_open_key);
         const int wl_close = common::parse_virtual_key(dsp.window_left_close_key);
         const int wr_open = common::parse_virtual_key(dsp.window_right_open_key);
@@ -95,7 +129,7 @@ namespace
         {
             float wl = g_fmod->get_window_left();
             float wr = g_fmod->get_window_right();
-            constexpr float win_speed = 0.45f; // ~2.2 seconds full travel
+            constexpr float win_speed = 0.90f; // Responsive ~1.1s travel, smoothly morphed by single-path DSP
             bool moving = false;
 
             if (is_key_pressed(wl_open)) { wl += win_speed * dt; moving = true; }
@@ -342,13 +376,7 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
         g_prev_wipers = g_telemetry.wipers;
     }
 
-    // Head rotation / cabin orientation global parameter (master.bank expects radians in [-3.15, +3.15])
-    float head_h = g_telemetry.head_offset.orientation.heading;
-    if (head_h > 0.5f) head_h -= 1.0f;
-    const float cabin_rot_rad = std::clamp(head_h * 6.2831853f, -3.14159f, 3.14159f);
-    g_fmod->set_global_parameter("cabin_rot", cabin_rot_rad);
-
-    // 6. Tick FMOD (fades, mute/dim, 1s hot-reload, status heartbeat)
+    // 6. Tick FMOD (fades, single-path cabin acoustics morph, mute/dim, 1s hot-reload, status heartbeat)
     g_fmod->tick(dt, engine_running);
 }
 

@@ -95,11 +95,14 @@ bool config::load_config()
     {
         const auto& d = j["dsp"];
         dsp.enabled = get_or<bool>(d, "enabled", true);
+        dsp.camera_tracking = get_or<bool>(d, "camera_tracking", true);
+        dsp.cabin_muffle_hz = std::clamp(get_or<float>(d, "cabin_muffle_hz", 1400.0f), 350.0f, 6000.0f);
         dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 0.0f), -12.0f, 15.0f);
         dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 600.0f);
         dsp.window_bass_comp_db = std::clamp(get_or<float>(d, "window_bass_comp_db", 3.5f), 0.0f, 12.0f);
         dsp.tin_can_cut_db = std::clamp(get_or<float>(d, "tin_can_cut_db", 4.5f), 0.0f, 15.0f);
         dsp.window_open_override = get_or<float>(d, "window_open_override", -1.0f);
+        dsp.window_toggle_key = get_or<std::string>(d, "window_toggle_key", "");
         dsp.window_left_open_key = get_or<std::string>(d, "window_left_open_key", "");
         dsp.window_left_close_key = get_or<std::string>(d, "window_left_close_key", "");
         dsp.window_right_open_key = get_or<std::string>(d, "window_right_open_key", "");
@@ -201,11 +204,14 @@ bool config::save_config() const
     };
     j["dsp"] = {
         {"enabled", dsp.enabled},
+        {"camera_tracking", dsp.camera_tracking},
+        {"cabin_muffle_hz", dsp.cabin_muffle_hz},
         {"bass_gain_db", dsp.bass_gain_db},
         {"low_crossover_hz", dsp.low_crossover_hz},
         {"window_bass_comp_db", dsp.window_bass_comp_db},
         {"tin_can_cut_db", dsp.tin_can_cut_db},
         {"window_open_override", dsp.window_open_override},
+        {"window_toggle_key", dsp.window_toggle_key},
         {"window_left_open_key", dsp.window_left_open_key},
         {"window_left_close_key", dsp.window_left_close_key},
         {"window_right_open_key", dsp.window_right_open_key},
