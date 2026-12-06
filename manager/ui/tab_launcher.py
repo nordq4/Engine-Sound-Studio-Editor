@@ -97,12 +97,13 @@ class LauncherTab(ctk.CTkScrollableFrame):
         )
         self._upd_status.pack(side="left", fill="x", expand=True)
 
+        self._latest_ver = ""
         self._btn_download_update = ctk.CTkButton(
             self._upd_row,
             text="⬇ Скачать обновление",
             width=190,
             height=30,
-            command=lambda: self._latest_url and webbrowser.open(self._latest_url),
+            command=lambda: self._latest_url and self.app.start_self_update(self._latest_url, self._latest_ver),
         )
 
         self.refresh_texts()
@@ -176,12 +177,13 @@ class LauncherTab(ctk.CTkScrollableFrame):
             return
         if res.get("has_update"):
             self._latest_url = res.get("download_url", self._latest_url)
-            latest_ver = res.get("latest_version", "")
+            latest_ver = str(res.get("latest_version") or "")
+            self._latest_ver = latest_ver
             self._upd_status.configure(
                 text=self._t("launcher_new_version", latest=latest_ver),
                 text_color=P.STATUS_GREEN,
             )
-            self._btn_download_update.configure(text=f"⬇ Скачать v{latest_ver}")
+            self._btn_download_update.configure(text=f"⬇ Установить v{latest_ver}")
             self._btn_download_update.pack(side="right")
         else:
             self._btn_download_update.pack_forget()

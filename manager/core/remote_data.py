@@ -117,3 +117,45 @@ def check_github_updates(timeout: float = 6.0) -> dict[str, Any]:
     except Exception as exc:
         result["error"] = str(exc)
     return result
+
+
+def download_installer_to_temp(
+    url: str,
+    version: str,
+    progress_cb=None,
+    timeout: float = 60.0,
+) -> tuple[Path | None, str]:
+    """Download the versioned Setup EXE directly into Windows %TEMP% (avoids Chrome Downloads filename collisions)."""
+    import tempfile
+
+    safe_ver = re.sub(r"[^0-9A-Za-z._-]", "", version or "latest") or "latest"
+    dst = Path(tempfile.gettempdir()) / f"TS-Sound-Studio-v{safe_ver}-Setup.exe"
+    tmp = dst.with_suffix(".exe.part")
+    try:
+        with requests.get(
+            url,
+            stream=True,
+            timeout=timeout,
+            headers={"User-Agent": f"TS-Sound-Studio/{APP_VERSION}"},
+            allow_redirects=True,
+        ) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("Content-Length") or 0)
+            downloaded = 0
+            with tmp.open("wb") as fh:
+                for chunk in resp.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb and total > 0:
+                        progress_cb(min(100, int(downloaded * 100 / total)))
+        if tmp.stat().st_size < 100_000:
+            tmp.unlink(missing_ok=True)
+            return None, "Скачанный файл повреждён или слишком мал."
+        tmp.replace(dst)
+        return dst, "OK"
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        return None, str(exc)
+

@@ -141,8 +141,8 @@ class BanksTab(ctk.CTkFrame):
         )
         self._lbl_stock_desc.pack(fill="x", padx=14, pady=(0, 6))
 
-        controls_row = ctk.CTkFrame(self._stock_card, fg_color="transparent")
-        controls_row.pack(fill="x", padx=14, pady=(0, 10))
+        switches_row = ctk.CTkFrame(self._stock_card, fg_color="transparent")
+        switches_row.pack(fill="x", padx=14, pady=(0, 6))
 
         flags = self.app.settings.data.get("stock_replace_flags", {})
         self._stock_vars: dict[str, ctk.BooleanVar] = {
@@ -154,7 +154,7 @@ class BanksTab(ctk.CTkFrame):
         self._stock_switches: dict[str, ctk.CTkSwitch] = {}
         for key in ("engine_group", "interior", "environment", "navigation"):
             sw = ctk.CTkSwitch(
-                controls_row,
+                switches_row,
                 text="",
                 variable=self._stock_vars[key],
                 command=self._on_manual_stock_switch,
@@ -162,37 +162,40 @@ class BanksTab(ctk.CTkFrame):
             sw.pack(side="left", padx=(0, 14))
             self._stock_switches[key] = sw
 
-        self._btn_pick_docs = ctk.CTkButton(
-            controls_row,
-            text="📁",
-            width=36,
+        actions_row = ctk.CTkFrame(self._stock_card, fg_color="transparent")
+        actions_row.pack(fill="x", padx=14, pady=(0, 10))
+
+        self._btn_apply_stock = ctk.CTkButton(
+            actions_row,
+            text="",
+            width=125,
             height=28,
-            fg_color=P.BG_INPUT,
-            hover_color=P.BG_HOVER,
-            text_color=P.TEXT_PRIMARY,
-            command=self._on_pick_profiles_dir,
+            command=self._on_apply_stock,
         )
+        self._btn_apply_stock.pack(side="left")
 
         self._btn_restore_stock = ctk.CTkButton(
-            controls_row,
+            actions_row,
             text="",
-            width=155,
+            width=190,
             height=28,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
             text_color=P.TEXT_PRIMARY,
             command=self._on_restore_stock,
         )
-        self._btn_restore_stock.pack(side="right", padx=(6, 0))
+        self._btn_restore_stock.pack(side="left", padx=(8, 0))
 
-        self._btn_apply_stock = ctk.CTkButton(
-            controls_row,
-            text="",
-            width=112,
+        self._btn_pick_docs = ctk.CTkButton(
+            actions_row,
+            text="📁 Папка профилей",
+            width=145,
             height=28,
-            command=self._on_apply_stock,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
+            command=self._on_pick_profiles_dir,
         )
-        self._btn_apply_stock.pack(side="right")
 
         self.refresh_pro_mode()
         self.refresh_texts()

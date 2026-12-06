@@ -1,6 +1,6 @@
 ; Inno Setup script for TS-Sound-Studio Windows Installer
 #define MyAppName "TS-Sound-Studio"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.2.1"
 #define MyAppPublisher "nordq4 (fork of ts-fmod-plugin by dariowouters)"
 #define MyAppURL "https://github.com/nordq4/TS-Sound-Studio"
 #define MyAppExeName "TS-Sound-Studio.exe"
@@ -18,7 +18,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 LicenseFile=LICENSE
 OutputDir=dist
-OutputBaseFilename=TS-Sound-Studio-Setup
+OutputBaseFilename=TS-Sound-Studio-v{#MyAppVersion}-Setup
 SetupIconFile=manager\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max
@@ -27,6 +27,8 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=force
+CloseApplicationsFilter=TS-Sound-Studio.exe
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -47,3 +49,13 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  // Cleanly terminate any running TS-Sound-Studio instance (including tray) so upgrade overwrites cleanly
+  Exec('taskkill.exe', '/F /IM TS-Sound-Studio.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := True;
+end;

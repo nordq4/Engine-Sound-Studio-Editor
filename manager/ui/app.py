@@ -680,25 +680,67 @@ class TSSoundStudioApp(_BaseWindow):
 
     def _on_top_update_clicked(self) -> None:
         if self._update_download_url:
-            import webbrowser
-
-            webbrowser.open(self._update_download_url)
+            self.start_self_update(self._update_download_url, getattr(self, "_update_version", ""))
             return
         self._btn_top_update.configure(text="⏳ Проверка...", state="disabled")
         self._tabs["launcher"].check_updates_async()
 
+    def start_self_update(self, url: str, version: str) -> None:
+        """Download versioned Setup EXE directly into %TEMP%, launch it, and exit so upgrade overwrites cleanly."""
+        if not url.lower().endswith(".exe"):
+            import webbrowser
+
+            webbrowser.open(url)
+            return
+
+        self._btn_top_update.configure(text="⏳ Загрузка 0%...", state="disabled")
+
+        def _worker() -> None:
+            import os
+            import subprocess
+            import webbrowser
+
+            from manager.core.remote_data import download_installer_to_temp
+
+            def _prog(pct: int) -> None:
+                self.after(0, lambda p=pct: self._btn_top_update.configure(text=f"⏳ Загрузка {p}%..."))
+
+            exe_path, err = download_installer_to_temp(url, version, progress_cb=_prog)
+            if exe_path and exe_path.exists():
+                def _launch() -> None:
+                    try:
+                        if os.name == "nt":
+                            os.startfile(str(exe_path))  # type: ignore[attr-defined]
+                        else:
+                            subprocess.Popen([str(exe_path)])
+                        self.after(300, self.quit_app)
+                    except Exception:
+                        webbrowser.open(url)
+                        self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal")
+
+                self.after(0, _launch)
+            else:
+                logger.warning("Direct update download failed (%s), falling back to browser", err)
+                webbrowser.open(url)
+                self.after(0, lambda: self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def apply_update_status(self, res: dict[str, Any]) -> None:
         self._btn_top_update.configure(state="normal")
         if res.get("ok") and res.get("has_update"):
-            ver = res.get("latest_version", "")
+            ver = str(res.get("latest_version") or "")
+            self._update_version = ver
             self._update_download_url = str(res.get("download_url") or "")
             self._btn_top_update.configure(
                 text=f"⬇ Обновить v{ver}",
                 fg_color=P.ACCENT,
                 hover_color=P.ACCENT_HOVER,
+                border_color=P.ACCENT_BRIGHT,
                 text_color=P.TEXT_ON_ACCENT,
             )
         elif res.get("ok"):
+            self._update_version = ""
             self._update_download_url = ""
             self._btn_top_update.configure(
                 text=f"✓ v{APP_VERSION}",

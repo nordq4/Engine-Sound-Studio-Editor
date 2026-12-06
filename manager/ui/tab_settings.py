@@ -148,6 +148,20 @@ class SettingsTab(ctk.CTkScrollableFrame):
         for sw in (self._sw_toasts, self._sw_tray, self._sw_autostart, self._sw_autoupdate):
             sw.pack(anchor="w", padx=16, pady=6)
 
+        mrow = ctk.CTkFrame(self._pro_beh_frame, fg_color="transparent")
+        mrow.pack(fill="x", padx=16, pady=(6, 4))
+        self._btn_update_master = ctk.CTkButton(
+            mrow,
+            text="📦 Обновить master.bank вручную (для будущих патчей ETS2/ATS)",
+            width=390,
+            height=30,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.ACCENT_BRIGHT,
+            command=self._on_replace_master_bank,
+        )
+        self._btn_update_master.pack(side="left")
+
         ctk.CTkFrame(c_beh, height=8, fg_color="transparent").pack()
 
         self.refresh_pro_mode()
@@ -234,3 +248,30 @@ class SettingsTab(ctk.CTkScrollableFrame):
         # Sync auto-mute flag into plugin config.json so C++ DLL reacts within 1s
         self.app.plugin_config["auto_mute_pause_alttab"] = bool(self._var_automute.get())
         self.app.save_plugin_config_now()
+
+    def _on_replace_master_bank(self) -> None:
+        import shutil
+        from pathlib import Path
+
+        plugin_dir = self.app.get_active_plugin_data_dir()
+        if not plugin_dir:
+            self._path_status_lbl.configure(
+                text=f"Сначала укажите путь к папке {self.app.active_game}.", text_color=P.STATUS_ORANGE
+            )
+            return
+        chosen = filedialog.askopenfilename(
+            title=f"Выберите новый master.bank для {self.app.active_game}",
+            filetypes=[("FMOD Master Bank", "master.bank *.bank"), ("All Files", "*.*")],
+        )
+        if not chosen:
+            return
+        try:
+            plugin_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(chosen), plugin_dir / "master.bank")
+            self._path_status_lbl.configure(
+                text=f"✓ [{self.app.active_game}] master.bank успешно обновлён!", text_color=P.STATUS_GREEN
+            )
+            self.app.refresh_sidebar_status()
+        except OSError as exc:
+            self._path_status_lbl.configure(text=f"Ошибка копирования master.bank: {exc}", text_color=P.DANGER)
+

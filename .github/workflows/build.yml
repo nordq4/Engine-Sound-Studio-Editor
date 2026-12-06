@@ -78,7 +78,14 @@ jobs:
             manager\main.py
           if not exist dist\TS-Sound-Studio.exe exit /b 1
 
-      - name: Build Windows Installer (TS-Sound-Studio-Setup.exe) with Inno Setup
+      - name: Read app version for Release tag
+        shell: pwsh
+        run: |
+          $ver = python -c "from manager.version import APP_VERSION; print(APP_VERSION)"
+          echo "RELEASE_TAG=v$ver" >> $env:GITHUB_ENV
+          echo "APP_VER=$ver" >> $env:GITHUB_ENV
+
+      - name: Build Windows Installer (TS-Sound-Studio-vX.Y.Z-Setup.exe) with Inno Setup
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -86,25 +93,20 @@ jobs:
             choco install innosetup -y --no-progress
           }
           & $iscc installer.iss
-          if (-not (Test-Path "dist\TS-Sound-Studio-Setup.exe")) {
-            throw "Installer build failed!"
+          $setupExe = "dist\TS-Sound-Studio-v$($env:APP_VER)-Setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Installer build failed ($setupExe missing)!"
           }
+          Copy-Item "dist\TS-Sound-Studio.exe" "dist\TS-Sound-Studio-v$($env:APP_VER)-Portable.exe" -Force
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: TS-Sound-Studio-Windows-x64
           path: |
-            dist/TS-Sound-Studio-Setup.exe
-            dist/TS-Sound-Studio.exe
+            dist/TS-Sound-Studio-v*-Setup.exe
+            dist/TS-Sound-Studio-v*-Portable.exe
             plugin/compiled/ts-fmod-plugin.dll
-
-      - name: Read app version for Release tag
-        shell: pwsh
-        run: |
-          $ver = python -c "from manager.version import APP_VERSION; print(APP_VERSION)"
-          echo "RELEASE_TAG=v$ver" >> $env:GITHUB_ENV
-          echo "APP_VER=$ver" >> $env:GITHUB_ENV
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -115,12 +117,12 @@ jobs:
           generate_release_notes: true
           body: |
             ### Скачать TS-Sound-Studio v${{ env.APP_VER }} (Windows x64)
-            - **`TS-Sound-Studio-Setup.exe`** — полноценный установщик Windows (рекомендуется)
-            - **`TS-Sound-Studio.exe`** — портативная версия (один файл, не требует установки)
+            - **`TS-Sound-Studio-v${{ env.APP_VER }}-Setup.exe`** — полноценный установщик Windows (рекомендуется; сам закрывает старую версию перед обновлением)
+            - **`TS-Sound-Studio-v${{ env.APP_VER }}-Portable.exe`** — портативная версия (один файл, не требует установки)
             - **`ts-fmod-plugin.dll`** — скомпилированный C++ плагин (уже встроен внутрь `.exe`, приложен отдельно для ручной установки)
 
             > Безопасно для мультиплеера (LMMP / SCS Конвои): чистый SCS Telemetry SDK, без вмешательства в память игры.
           files: |
-            dist/TS-Sound-Studio-Setup.exe
-            dist/TS-Sound-Studio.exe
+            dist/TS-Sound-Studio-v${{ env.APP_VER }}-Setup.exe
+            dist/TS-Sound-Studio-v${{ env.APP_VER }}-Portable.exe
             plugin/compiled/ts-fmod-plugin.dll
