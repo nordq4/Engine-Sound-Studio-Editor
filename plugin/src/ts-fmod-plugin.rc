@@ -2,8 +2,8 @@
 #include <winresrc.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,1,0,0
- PRODUCTVERSION 2,1,0,0
+ FILEVERSION 2,2,0,0
+ PRODUCTVERSION 2,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "TS-Sound-Studio (fork of ts-fmod-plugin by dariowouters)"
             VALUE "FileDescription", "TS-Sound-Studio Pure SCS Telemetry FMOD Plugin (ETS2/ATS)"
-            VALUE "FileVersion", "2.1.0.0"
+            VALUE "FileVersion", "2.2.0.0"
             VALUE "InternalName", "ts-fmod-plugin.dll"
             VALUE "LegalCopyright", "MIT License (c) 2020 dariowouters, (c) 2026 nordq4"
             VALUE "OriginalFilename", "ts-fmod-plugin.dll"
             VALUE "ProductName", "TS-Sound-Studio"
-            VALUE "ProductVersion", "2.1.0.0"
+            VALUE "ProductVersion", "2.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

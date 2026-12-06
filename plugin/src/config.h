@@ -22,9 +22,11 @@ struct volume_settings_t
 
 struct dsp_settings_t
 {
-    bool enabled = true;
-    bool camera_tracking = true;
+    bool enabled = false;
+    bool camera_tracking = false;
     float cabin_muffle_hz = 1400.0f;
+    float open_window_hz = 18000.0f;
+    float muffle_strength = 0.70f;
     float bass_gain_db = 0.0f;
     float low_crossover_hz = 180.0f;
     float window_bass_comp_db = 3.5f;

@@ -259,6 +259,38 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         for py_file in (REPO_ROOT / "manager").rglob("*.py"):
             py_compile.compile(str(py_file), doraise=True)
 
+    def test_effect_detection_and_stock_flag_mapping(self) -> None:
+        from manager.core.config_sync import DEFAULT_PLUGIN_CONFIG
+        from manager.core.guid_parser import compute_stock_flags_for_banks, summarize_bank_scope
+
+        # Both DSP and camera tracking switches must be OFF by default
+        self.assertFalse(DEFAULT_PLUGIN_CONFIG["dsp"]["enabled"])
+        self.assertFalse(DEFAULT_PLUGIN_CONFIG["dsp"]["camera_tracking"])
+
+        # Air brake + horn effect-only bank detection
+        fx_guids = (
+            "{11111111-1111-1111-1111-111111111111} event:/interior/air_brake\n"
+            "{22222222-2222-2222-2222-222222222222} event:/horn/air_horn\n"
+            "{33333333-3333-3333-3333-333333333333} event:/interior/blinker_on\n"
+        )
+        fx_info = parse_guids_text("fx_pack", fx_guids)
+        self.assertIn("brakes", fx_info.categories)
+        self.assertIn("horn", fx_info.categories)
+        self.assertIn("interior", fx_info.categories)
+        scope = summarize_bank_scope(fx_info)
+        self.assertIn("Air Brake", scope)
+        self.assertIn("Сигнал", scope)
+
+        # Stock flag mapping: empty -> all False; fx-only -> interior True, engine_group False
+        self.assertEqual(
+            compute_stock_flags_for_banks([]),
+            {"engine_group": False, "interior": False, "environment": False, "navigation": False},
+        )
+        self.assertEqual(
+            compute_stock_flags_for_banks([fx_info]),
+            {"engine_group": False, "interior": True, "environment": False, "navigation": False},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

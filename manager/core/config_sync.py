@@ -46,9 +46,11 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
         "environment": 0.58,
     },
     "dsp": {
-        "enabled": True,
-        "camera_tracking": True,
+        "enabled": False,
+        "camera_tracking": False,
         "cabin_muffle_hz": 1400.0,
+        "open_window_hz": 18000.0,
+        "muffle_strength": 0.70,
         "bass_gain_db": 0.0,
         "low_crossover_hz": 180.0,
         "window_bass_comp_db": 3.5,
@@ -68,6 +70,7 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
 DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "language": "ru",
     "active_game": "ETS2",
+    "pro_mode": False,
     "game_paths": {
         "ETS2": "",
         "ATS": "",
@@ -78,7 +81,7 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "auto_mute_pause_alttab": True,
     "notifications_enabled": True,
     "stock_replace_flags": {
-        "engine_group": True,
+        "engine_group": False,
         "interior": False,
         "environment": False,
         "navigation": False,

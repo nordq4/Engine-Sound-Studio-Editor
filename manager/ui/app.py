@@ -199,12 +199,14 @@ class TSSoundStudioApp(_BaseWindow):
         self._btn_top_update = ctk.CTkButton(
             self._topbar,
             text="↻ Обновления",
-            width=145,
-            height=28,
-            fg_color=P.BG_INPUT,
-            hover_color=P.BG_HOVER,
-            text_color=P.TEXT_PRIMARY,
-            font=ctk.CTkFont(size=12),
+            width=148,
+            height=29,
+            fg_color="#283545",
+            hover_color="#33465C",
+            border_width=1,
+            border_color=P.ACCENT,
+            text_color=P.ACCENT_BRIGHT,
+            font=ctk.CTkFont(size=12, weight="bold"),
             command=self._on_top_update_clicked,
         )
         self._btn_top_update.pack(side="right", padx=(6, 4), pady=10)
@@ -510,10 +512,27 @@ class TSSoundStudioApp(_BaseWindow):
                 text_color=P.TEXT_PRIMARY,
             )
 
+    def is_pro_mode(self) -> bool:
+        return bool(self.settings.data.get("pro_mode", False))
+
+    def set_pro_mode(self, enabled: bool) -> None:
+        self.settings.data["pro_mode"] = bool(enabled)
+        self.settings.save()
+        for tab in self._tabs.values():
+            if hasattr(tab, "refresh_pro_mode"):
+                tab.refresh_pro_mode()
+
+    def sync_stock_sounds_with_banks(self, apply_to_disk: bool = True) -> None:
+        """Keep ETS2/ATS stock-sound replacement switches & config_local.cfg strictly in sync with active banks and Global Mute."""
+        banks_tab = self._tabs.get("banks")
+        if banks_tab is not None and hasattr(banks_tab, "sync_stock_with_active_banks"):
+            banks_tab.sync_stock_with_active_banks(apply_to_disk=apply_to_disk)
+
     def toggle_mute(self) -> None:
         self.plugin_config["plugin_muted"] = not bool(self.plugin_config.get("plugin_muted", False))
         self.save_plugin_config_now()
         self.refresh_top_controls()
+        self.sync_stock_sounds_with_banks(apply_to_disk=True)
 
     def toggle_dim(self) -> None:
         self.plugin_config["plugin_dimmed"] = not bool(self.plugin_config.get("plugin_dimmed", False))
@@ -624,6 +643,8 @@ class TSSoundStudioApp(_BaseWindow):
         self._running_game = None
         self.runtime_status = {}
         self.refresh_sidebar_status()
+        # Ensure config_local.cfg matches current banks & Mute state after ETS2/ATS finishes flushing its profile
+        self.after(1500, lambda: self.sync_stock_sounds_with_banks(apply_to_disk=True))
 
     def _on_monitor_tick(self, running_game: str | None) -> None:
         self._running_game = running_game
@@ -636,6 +657,7 @@ class TSSoundStudioApp(_BaseWindow):
                 if "plugin_muted" in rt and bool(rt["plugin_muted"]) != bool(self.plugin_config.get("plugin_muted")):
                     self.plugin_config["plugin_muted"] = bool(rt["plugin_muted"])
                     self.refresh_top_controls()
+                    self.sync_stock_sounds_with_banks(apply_to_disk=False)
                 if "plugin_dimmed" in rt and bool(rt["plugin_dimmed"]) != bool(self.plugin_config.get("plugin_dimmed")):
                     self.plugin_config["plugin_dimmed"] = bool(rt["plugin_dimmed"])
                     self.refresh_top_controls()
@@ -680,21 +702,28 @@ class TSSoundStudioApp(_BaseWindow):
             self._update_download_url = ""
             self._btn_top_update.configure(
                 text=f"✓ v{APP_VERSION}",
-                fg_color=P.BG_INPUT,
-                hover_color=P.BG_HOVER,
+                fg_color="#243330",
+                hover_color="#2C3F3B",
+                border_color=P.STATUS_GREEN,
                 text_color=P.STATUS_GREEN,
             )
             def _reset_btn() -> None:
                 if not self._update_download_url:
                     self._btn_top_update.configure(
                         text=f"↻ {self.i18n.t('launcher_check_updates')}",
-                        text_color=P.TEXT_PRIMARY,
+                        fg_color="#283545",
+                        hover_color="#33465C",
+                        border_color=P.ACCENT,
+                        text_color=P.ACCENT_BRIGHT,
                     )
 
             self.after(4000, _reset_btn)
         else:
             self._btn_top_update.configure(
                 text=f"↻ {self.i18n.t('launcher_check_updates')}",
+                fg_color="#283545",
+                hover_color="#33465C",
+                border_color=P.STATUS_ORANGE,
                 text_color=P.STATUS_ORANGE,
             )
 

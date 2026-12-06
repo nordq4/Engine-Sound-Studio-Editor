@@ -498,16 +498,24 @@ void fmod_manager::update_dsp_parameters()
     // 2. Single-Path Smooth Cabin Muffling Filter (pure Butterworth 12dB low-pass sweep — ZERO tin-can resonance!)
     if (dsp_cabin_muffle_ != nullptr)
     {
-        const bool active = d.enabled && (muffle >= 0.005f);
+        const float f_closed = std::clamp(d.cabin_muffle_hz, 350.0f, 6000.0f);
+        const float f_open = std::clamp(d.open_window_hz, f_closed, 20000.0f);
+        const float strength = std::clamp(d.muffle_strength, 0.0f, 1.0f);
+
+        // Effective closed-cabin cutoff scaled smoothly by muffle_strength (0% = no muffle, 100% = full f_closed)
+        const float f_closed_eff = std::clamp(f_open * std::pow(f_closed / f_open, strength), f_closed, f_open);
+        // Perceptually linear logarithmic sweep from f_closed_eff (closed cab) -> f_open (open window / exterior cam)
+        const float cutoff_hz = std::clamp(f_closed_eff * std::pow(f_open / f_closed_eff, openness), f_closed, f_open);
+
+        const float eff_muffle = muffle * strength;
+        const bool is_transparent = (cutoff_hz >= 17900.0f && eff_muffle < 0.01f);
+        const bool active = d.enabled && !is_transparent;
+
         dsp_cabin_muffle_->setBypass(!active);
         if (active)
         {
-            const float f_closed = std::clamp(d.cabin_muffle_hz, 350.0f, 6000.0f);
-            constexpr float f_open = 18000.0f;
-            // Perceptually linear logarithmic sweep from f_closed (closed cab) -> 18 kHz (open / exterior cam)
-            const float cutoff_hz = std::clamp(f_closed * std::pow(f_open / f_closed, openness), f_closed, f_open);
-            const float high_damp_db = -4.5f * muffle;
-            const float warm_low_db = 2.0f * muffle;
+            const float high_damp_db = -5.0f * eff_muffle;
+            const float warm_low_db = 2.0f * eff_muffle;
 
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, cutoff_hz);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, high_damp_db);
@@ -991,8 +999,12 @@ void fmod_manager::apply_category_volumes()
 
     // Single-path exterior volume morph: quieter inside closed cabin (v.environment),
     // smoothly opening to full loud 1.0 when window opens or camera switches outside (chase/exterior)!
+    // When both cabin acoustics DSP and camera tracking are OFF, leave full raw exterior volume (1.0).
+    const bool acoustics_active = (config->dsp.enabled || config->dsp.camera_tracking);
     const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
-    const float ext_gain = v.environment + (1.0f - v.environment) * openness;
+    const float strength = std::clamp(config->dsp.muffle_strength, 0.0f, 1.0f);
+    const float closed_gain = 1.0f - (1.0f - v.environment) * (config->dsp.enabled ? strength : 1.0f);
+    const float ext_gain = acoustics_active ? (closed_gain + (1.0f - closed_gain) * openness) : 1.0f;
     set_bus_volume("outside", ext_gain);
     set_bus_volume("exterior", ext_gain);
 

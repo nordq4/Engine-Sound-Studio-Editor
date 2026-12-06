@@ -1,4 +1,4 @@
-"""Tab 1: Loaded .bank files, 4-way Import, Conflict Detector, Stock Sound Replacement & Per-Truck Binding."""
+"""Tab 1: Strict Sound Banks Manager, Auto Stock Sound Sync, Pro Mode, and Effect Classifier."""
 
 from __future__ import annotations
 
@@ -6,14 +6,13 @@ import os
 import subprocess
 from pathlib import Path
 from tkinter import filedialog
-from typing import Any
 
 import customtkinter as ctk
 
 from manager.core.bank_manager import BankEntry, delete_bank, list_plugin_banks
 from manager.core.config_sync import trigger_bank_reload
 from manager.core.game_sound_replacer import apply_stock_sound_replacement, restore_stock_sounds
-from manager.core.guid_parser import CATEGORY_COLORS
+from manager.core.guid_parser import compute_stock_flags_for_banks, summarize_bank_scope
 from manager.core.steam_finder import scan_steam_workshop
 from manager.core.truck_catalog import get_trucks_for_game
 from manager.ui import palette as P
@@ -34,84 +33,99 @@ class BanksTab(ctk.CTkFrame):
         return self.app.i18n.t(key, **kwargs)
 
     def _build_ui(self) -> None:
-        # 1. Top Toolbar: Reload, Open Folder, Import Files, Scan Steam Workshop
-        toolbar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
-        toolbar.pack(fill="x", pady=(0, 10))
+        # 1. Top Toolbar (Clean in standard mode, expanded in Pro Mode)
+        self._toolbar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        self._toolbar.pack(fill="x", pady=(0, 8))
 
-        self._btn_import = ctk.CTkButton(toolbar, text="", width=140, command=self._on_import_dialog)
-        self._btn_import.pack(side="left", padx=(12, 6), pady=10)
-
-        self._btn_workshop = ctk.CTkButton(
-            toolbar,
-            text="",
-            width=190,
-            fg_color=P.BG_INPUT,
-            hover_color=P.BG_HOVER,
-            text_color=P.TEXT_PRIMARY,
-            command=self._on_scan_workshop,
-        )
-        self._btn_workshop.pack(side="left", padx=6, pady=10)
-
-        self._btn_open_dir = ctk.CTkButton(
-            toolbar,
-            text="",
-            width=165,
-            fg_color=P.BG_INPUT,
-            hover_color=P.BG_HOVER,
-            text_color=P.TEXT_PRIMARY,
-            command=self._on_open_folder,
-        )
-        self._btn_open_dir.pack(side="right", padx=(6, 12), pady=10)
+        self._btn_import = ctk.CTkButton(self._toolbar, text="", width=148, height=30, command=self._on_import_dialog)
+        self._btn_import.pack(side="left", padx=(12, 6), pady=9)
 
         self._btn_reload = ctk.CTkButton(
-            toolbar,
+            self._toolbar,
             text="",
-            width=160,
+            width=150,
+            height=30,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
             text_color=P.TEXT_PRIMARY,
             command=self._on_reload_banks,
         )
-        self._btn_reload.pack(side="right", padx=6, pady=10)
+        self._btn_reload.pack(side="left", padx=6, pady=9)
 
-        # 2. Per-Truck Profile Selector + Drop Zone Banner
-        profile_bar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
-        profile_bar.pack(fill="x", pady=(0, 10))
+        # Pro-only toolbar buttons
+        self._btn_workshop = ctk.CTkButton(
+            self._toolbar,
+            text="",
+            width=180,
+            height=30,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
+            command=self._on_scan_workshop,
+        )
+        self._btn_open_dir = ctk.CTkButton(
+            self._toolbar,
+            text="",
+            width=155,
+            height=30,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
+            command=self._on_open_folder,
+        )
 
-        self._lbl_profile = ctk.CTkLabel(profile_bar, text="", font=ctk.CTkFont(size=13, weight="bold"))
-        self._lbl_profile.pack(side="left", padx=(14, 8), pady=10)
+        # Right side of toolbar: Pro Mode switch
+        self._pro_var = ctk.BooleanVar(value=self.app.is_pro_mode())
+        self._sw_pro = ctk.CTkSwitch(
+            self._toolbar,
+            text="Режим профи",
+            variable=self._pro_var,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=P.TEXT_MUTED,
+            command=lambda: self.app.set_pro_mode(bool(self._pro_var.get())),
+        )
+        self._sw_pro.pack(side="right", padx=(8, 14), pady=9)
+
+        # 2. Pro-only Per-Truck Profile Selector bar
+        self._profile_bar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+
+        self._lbl_profile = ctk.CTkLabel(self._profile_bar, text="", font=ctk.CTkFont(size=12, weight="bold"))
+        self._lbl_profile.pack(side="left", padx=(14, 8), pady=8)
 
         self._profile_var = ctk.StringVar(value="")
         self._profile_menu = ctk.CTkOptionMenu(
-            profile_bar,
+            self._profile_bar,
             variable=self._profile_var,
             values=[""],
-            width=290,
+            width=285,
+            height=28,
             command=self._on_profile_selected,
         )
-        self._profile_menu.pack(side="left", padx=4, pady=10)
+        self._profile_menu.pack(side="left", padx=4, pady=8)
 
         self._drop_hint_lbl = ctk.CTkLabel(
-            profile_bar,
+            self._profile_bar,
             text="",
             font=ctk.CTkFont(size=11),
             text_color=P.TEXT_MUTED,
         )
-        self._drop_hint_lbl.pack(side="right", padx=14, pady=10)
+        self._drop_hint_lbl.pack(side="right", padx=14, pady=8)
 
         # Notification / Import feedback banner
-        self._banner = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=12), text_color=P.ACCENT_BRIGHT, anchor="w")
+        self._banner = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), text_color=P.ACCENT_BRIGHT, anchor="w")
         self._banner.pack(fill="x", padx=4, pady=(0, 4))
 
-        # 3. Scrollable Banks List
-        self._banks_scroll = ctk.CTkScrollableFrame(self, fg_color=P.BG_CARD, corner_radius=10)
-        self._banks_scroll.pack(fill="both", expand=True, pady=(0, 10))
+        # 3. Strict Scrollable Banks List
+        self._banks_scroll = ctk.CTkScrollableFrame(
+            self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER
+        )
+        self._banks_scroll.pack(fill="both", expand=True, pady=(0, 8))
 
-        # 4. Stock Game Sound Replacement Block
-        stock_card = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
-        stock_card.pack(fill="x")
+        # 4. Auto-Synced Stock Game Sound Replacement Block
+        self._stock_card = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        self._stock_card.pack(fill="x")
 
-        header_row = ctk.CTkFrame(stock_card, fg_color="transparent")
+        header_row = ctk.CTkFrame(self._stock_card, fg_color="transparent")
         header_row.pack(fill="x", padx=14, pady=(10, 2))
 
         self._lbl_stock_title = ctk.CTkLabel(
@@ -123,16 +137,16 @@ class BanksTab(ctk.CTkFrame):
         self._lbl_stock_status.pack(side="right")
 
         self._lbl_stock_desc = ctk.CTkLabel(
-            stock_card, text="", font=ctk.CTkFont(size=11), text_color=P.TEXT_MUTED, anchor="w"
+            self._stock_card, text="", font=ctk.CTkFont(size=11), text_color=P.TEXT_MUTED, anchor="w"
         )
         self._lbl_stock_desc.pack(fill="x", padx=14, pady=(0, 6))
 
-        controls_row = ctk.CTkFrame(stock_card, fg_color="transparent")
+        controls_row = ctk.CTkFrame(self._stock_card, fg_color="transparent")
         controls_row.pack(fill="x", padx=14, pady=(0, 10))
 
         flags = self.app.settings.data.get("stock_replace_flags", {})
         self._stock_vars: dict[str, ctk.BooleanVar] = {
-            "engine_group": ctk.BooleanVar(value=bool(flags.get("engine_group", True))),
+            "engine_group": ctk.BooleanVar(value=bool(flags.get("engine_group", False))),
             "interior": ctk.BooleanVar(value=bool(flags.get("interior", False))),
             "environment": ctk.BooleanVar(value=bool(flags.get("environment", False))),
             "navigation": ctk.BooleanVar(value=bool(flags.get("navigation", False))),
@@ -143,7 +157,7 @@ class BanksTab(ctk.CTkFrame):
                 controls_row,
                 text="",
                 variable=self._stock_vars[key],
-                command=self._save_stock_flags,
+                command=self._on_manual_stock_switch,
             )
             sw.pack(side="left", padx=(0, 14))
             self._stock_switches[key] = sw
@@ -152,17 +166,18 @@ class BanksTab(ctk.CTkFrame):
             controls_row,
             text="📁",
             width=36,
+            height=28,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
             text_color=P.TEXT_PRIMARY,
             command=self._on_pick_profiles_dir,
         )
-        self._btn_pick_docs.pack(side="right", padx=(6, 0))
 
         self._btn_restore_stock = ctk.CTkButton(
             controls_row,
             text="",
-            width=165,
+            width=155,
+            height=28,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
             text_color=P.TEXT_PRIMARY,
@@ -173,12 +188,31 @@ class BanksTab(ctk.CTkFrame):
         self._btn_apply_stock = ctk.CTkButton(
             controls_row,
             text="",
-            width=115,
+            width=112,
+            height=28,
             command=self._on_apply_stock,
         )
         self._btn_apply_stock.pack(side="right")
 
+        self.refresh_pro_mode()
         self.refresh_texts()
+
+    def refresh_pro_mode(self) -> None:
+        pro = self.app.is_pro_mode()
+        self._pro_var.set(pro)
+
+        if pro:
+            self._btn_workshop.pack(side="left", padx=6, pady=9)
+            self._btn_open_dir.pack(side="left", padx=6, pady=9)
+            self._profile_bar.pack(fill="x", pady=(0, 8), after=self._toolbar)
+            self._btn_pick_docs.pack(side="right", padx=(6, 0))
+        else:
+            self._btn_workshop.pack_forget()
+            self._btn_open_dir.pack_forget()
+            self._profile_bar.pack_forget()
+            self._btn_pick_docs.pack_forget()
+
+        self.refresh_banks()
 
     def refresh_texts(self) -> None:
         self._btn_import.configure(text=f"+ {self._t('btn_import_files')}")
@@ -189,9 +223,11 @@ class BanksTab(ctk.CTkFrame):
         self._drop_hint_lbl.configure(text=self._t("drop_hint"))
 
         self._lbl_stock_title.configure(text=self._t("stock_replace_title"))
-        self._lbl_stock_desc.configure(text=self._t("stock_replace_desc"))
+        self._lbl_stock_desc.configure(
+            text="Автосинхронизация с включёнными банками: если все банки выключены или активен Mute — возвращаются стандартные звуки игры."
+        )
         self._stock_switches["engine_group"].configure(text=self._t("cat_engine_group"))
-        self._stock_switches["interior"].configure(text=self._t("cat_interior"))
+        self._stock_switches["interior"].configure(text="Салон / Air Brake / Эффекты")
         self._stock_switches["environment"].configure(text=self._t("cat_environment"))
         self._stock_switches["navigation"].configure(text=self._t("cat_navigation"))
         self._btn_apply_stock.configure(text=self._t("btn_apply_replace"))
@@ -206,7 +242,6 @@ class BanksTab(ctk.CTkFrame):
         self._profile_label_to_key = {all_label: "default"}
         labels = [all_label]
 
-        # Include any custom truck ID currently configured or detected in telemetry
         known_ids = set()
         for tid, label in get_trucks_for_game(game):
             full_label = f"{label} [{tid}]"
@@ -221,7 +256,6 @@ class BanksTab(ctk.CTkFrame):
                 labels.append(full_label)
 
         self._profile_menu.configure(values=labels)
-        # Keep selection matched to current key
         chosen = all_label
         for lbl, key in self._profile_label_to_key.items():
             if key == self._selected_profile_key:
@@ -272,7 +306,7 @@ class BanksTab(ctk.CTkFrame):
         if not self._bank_entries:
             ctk.CTkLabel(
                 self._banks_scroll,
-                text=f"Звуковые банки (.bank) пока не загружены.\n{self._t('drop_hint')}",
+                text=f"Звуковые банки (.bank) не загружены.\n{self._t('drop_hint')}",
                 text_color=P.TEXT_MUTED,
                 justify="center",
             ).pack(pady=40)
@@ -281,34 +315,43 @@ class BanksTab(ctk.CTkFrame):
         for idx, entry in enumerate(self._bank_entries):
             self._render_bank_card(entry, idx, len(enabled_list))
 
-    def _render_bank_card(self, entry: BankEntry, idx: int, enabled_count: int) -> None:
+    def _render_bank_card(self, entry: BankEntry, _idx: int, enabled_count: int) -> None:
         is_conflict = bool(entry.conflicts)
-        card_fg = P.CONFLICT_BG if is_conflict else P.BG_CARD_ALT
-        card_border = P.CONFLICT_BORDER if is_conflict else P.BORDER
+        pro = self.app.is_pro_mode()
+
+        if is_conflict:
+            card_fg = P.CONFLICT_BG
+            card_border = P.CONFLICT_BORDER
+        elif entry.enabled:
+            card_fg = "#212730"
+            card_border = "#42586E"
+        else:
+            card_fg = "#1E2228"
+            card_border = "#2E343E"
 
         card = ctk.CTkFrame(
             self._banks_scroll,
             fg_color=card_fg,
             border_width=1,
             border_color=card_border,
-            corner_radius=9,
+            corner_radius=6,
         )
-        card.pack(fill="x", padx=6, pady=4)
+        card.pack(fill="x", padx=4, pady=3)
 
-        # Left switch
+        # Left active toggle switch
         sw_var = ctk.BooleanVar(value=entry.enabled)
         sw = ctk.CTkSwitch(
             card,
             text="",
-            width=44,
+            width=42,
             variable=sw_var,
             command=lambda n=entry.name, v=sw_var: self._on_toggle_bank(n, v.get()),
         )
-        sw.pack(side="left", padx=(12, 8), pady=10)
+        sw.pack(side="left", padx=(12, 10), pady=10)
 
-        # Middle info + category tags + conflict label
+        # Middle strict typography: Bank Name on top, strict classification subtitle right underneath
         mid = ctk.CTkFrame(card, fg_color="transparent")
-        mid.pack(side="left", fill="x", expand=True, pady=8)
+        mid.pack(side="left", fill="x", expand=True, pady=7)
 
         title_line = ctk.CTkFrame(mid, fg_color="transparent")
         title_line.pack(fill="x")
@@ -317,61 +360,50 @@ class BanksTab(ctk.CTkFrame):
             title_line,
             text=entry.name,
             font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=P.CONFLICT_TEXT if is_conflict else P.TEXT_PRIMARY,
+            text_color=P.CONFLICT_TEXT if is_conflict else (P.TEXT_PRIMARY if entry.enabled else P.TEXT_MUTED),
+            anchor="w",
         ).pack(side="left")
+
+        status_badge = "АКТИВЕН" if entry.enabled else "ВЫКЛ"
+        ctk.CTkLabel(
+            title_line,
+            text=status_badge,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=P.ACCENT_BRIGHT if entry.enabled else "#6E7784",
+        ).pack(side="left", padx=(10, 0))
 
         if is_conflict:
             cat_names = ", ".join(self._t(f"tag_{c}") for c in entry.conflicts)
             ctk.CTkLabel(
                 title_line,
-                text=self._t("conflict_badge", categories=cat_names),
-                font=ctk.CTkFont(size=11, weight="bold"),
-                text_color=P.CONFLICT_TEXT,
-            ).pack(side="left", padx=(12, 0))
-
-        # Category tags row
-        tags_row = ctk.CTkFrame(mid, fg_color="transparent")
-        tags_row.pack(fill="x", pady=(4, 0))
-
-        if entry.guid_info.categories:
-            for cat in sorted(entry.guid_info.categories):
-                color = CATEGORY_COLORS.get(cat, P.ACCENT)
-                pill = ctk.CTkLabel(
-                    tags_row,
-                    text=self._t(f"tag_{cat}"),
-                    font=ctk.CTkFont(size=10, weight="bold"),
-                    fg_color=color,
-                    text_color=P.TEXT_ON_ACCENT,
-                    corner_radius=6,
-                    padx=7,
-                    pady=1,
-                )
-                pill.pack(side="left", padx=(0, 5))
-        else:
-            missing_txt = "Нет .bank.guids" if not entry.guids_path else f"Событий: {len(entry.guid_info.events)}"
-            ctk.CTkLabel(
-                tags_row, text=missing_txt, font=ctk.CTkFont(size=10), text_color=P.TEXT_MUTED
-            ).pack(side="left")
-
-        # Show custom event_mapping badge if configured
-        mapped = self.app.plugin_config.get("event_mapping", {}).get(entry.name)
-        if mapped:
-            ctk.CTkLabel(
-                tags_row,
-                text="✦ Custom GUID",
+                text=f"  |  {self._t('conflict_badge', categories=cat_names)}",
                 font=ctk.CTkFont(size=10, weight="bold"),
-                text_color=P.ACCENT_BRIGHT,
+                text_color=P.CONFLICT_TEXT,
             ).pack(side="left", padx=(6, 0))
 
-        # Right action buttons: priority up/down (when enabled), GUID map wizard, Delete
+        # Strict classification line directly beneath bank name
+        scope_line = summarize_bank_scope(entry.guid_info)
+        mapped = self.app.plugin_config.get("event_mapping", {}).get(entry.name)
+        if mapped:
+            scope_line += "  [Custom GUID]"
+
+        ctk.CTkLabel(
+            mid,
+            text=scope_line,
+            font=ctk.CTkFont(size=11),
+            text_color="#B2C3D4" if entry.enabled else "#7F8896",
+            anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+
+        # Right actions: Delete always available; Priority & GUID wizard shown in Pro Mode
         right = ctk.CTkFrame(card, fg_color="transparent")
         right.pack(side="right", padx=10, pady=8)
 
-        if entry.enabled and enabled_count > 1:
+        if pro and entry.enabled and enabled_count > 1:
             ctk.CTkButton(
                 right,
                 text="▲",
-                width=28,
+                width=26,
                 height=26,
                 fg_color=P.BG_INPUT,
                 hover_color=P.BG_HOVER,
@@ -381,7 +413,7 @@ class BanksTab(ctk.CTkFrame):
             ctk.CTkButton(
                 right,
                 text="▼",
-                width=28,
+                width=26,
                 height=26,
                 fg_color=P.BG_INPUT,
                 hover_color=P.BG_HOVER,
@@ -389,22 +421,22 @@ class BanksTab(ctk.CTkFrame):
                 command=lambda n=entry.name: self._move_bank(n, +1),
             ).pack(side="left", padx=2)
 
-        if entry.guids_path and entry.guid_info.events:
+        if pro and entry.guids_path and entry.guid_info.events:
             ctk.CTkButton(
                 right,
                 text=self._t("btn_guid_map"),
-                width=58,
+                width=54,
                 height=26,
                 fg_color=P.BG_INPUT,
                 hover_color=P.BG_HOVER,
                 text_color=P.ACCENT_BRIGHT,
                 command=lambda e=entry: self._open_guid_wizard(e),
-            ).pack(side="left", padx=(6, 2))
+            ).pack(side="left", padx=(4, 2))
 
         ctk.CTkButton(
             right,
             text="✕",
-            width=30,
+            width=28,
             height=26,
             fg_color=P.BG_INPUT,
             hover_color=P.DANGER,
@@ -412,6 +444,64 @@ class BanksTab(ctk.CTkFrame):
             command=lambda n=entry.name: self._on_delete_bank(n),
         ).pack(side="left", padx=(4, 0))
 
+    # ------------------------------------------------------------------ Auto Stock Sound Sync
+    def sync_stock_with_active_banks(self, apply_to_disk: bool = True) -> None:
+        """React immediately to active banks and Global Mute:
+        - If Global Mute is ON or 0 banks are enabled -> uncheck all switches & restore original game sounds.
+        - Otherwise -> enable switches matching active bank categories (engine, air_brake/interior, env, nav) & apply.
+        """
+        plugin_muted = bool(self.app.plugin_config.get("plugin_muted", False))
+        enabled_infos = [e.guid_info for e in self._bank_entries if e.enabled]
+
+        if plugin_muted or not enabled_infos:
+            flags = {
+                "engine_group": False,
+                "interior": False,
+                "environment": False,
+                "navigation": False,
+            }
+            for k, v in flags.items():
+                self._stock_vars[k].set(v)
+            self._save_stock_flags()
+
+            if apply_to_disk:
+                res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
+                reason = "Mute активен" if plugin_muted else "все банки выключены"
+                if res.game_running:
+                    self._lbl_stock_status.configure(
+                        text=f"⚠ Стандартные звуки ({reason}) вернутся после выхода из игры",
+                        text_color=P.STATUS_ORANGE,
+                    )
+                else:
+                    self._lbl_stock_status.configure(
+                        text=f"✓ Стандартные звуки возвращены ({reason})",
+                        text_color=P.ACCENT_BRIGHT,
+                    )
+            else:
+                reason = "Mute активен" if plugin_muted else "все банки выключены"
+                self._lbl_stock_status.configure(
+                    text=f"Стандартные звуки будут возвращены ({reason})",
+                    text_color=P.STATUS_ORANGE,
+                )
+            return
+
+        flags = compute_stock_flags_for_banks(enabled_infos)
+        for k, v in flags.items():
+            self._stock_vars[k].set(v)
+        self._save_stock_flags()
+
+        if apply_to_disk:
+            if any(flags.values()):
+                res = apply_stock_sound_replacement(
+                    self.app.active_game, flags, custom_docs_dir=self._get_custom_docs_dir()
+                )
+                color = P.STATUS_ORANGE if (res.game_running or res.profiles_updated == 0) else P.STATUS_GREEN
+                self._lbl_stock_status.configure(text=res.message, text_color=color)
+            else:
+                res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
+                self._lbl_stock_status.configure(text=res.message, text_color=P.ACCENT_BRIGHT)
+
+    # ------------------------------------------------------------------ Bank Actions
     def _on_profile_selected(self, label: str) -> None:
         self._selected_profile_key = self._profile_label_to_key.get(label, "default")
         self.refresh_banks()
@@ -425,6 +515,7 @@ class BanksTab(ctk.CTkFrame):
             banks = [b for b in banks if b != bank_name]
         self._set_active_enabled_list(banks)
         self.refresh_banks()
+        self.sync_stock_with_active_banks(apply_to_disk=True)
 
     def _move_bank(self, bank_name: str, delta: int) -> None:
         banks = self._get_active_enabled_list()
@@ -443,7 +534,6 @@ class BanksTab(ctk.CTkFrame):
         if not plugin_dir:
             return
         delete_bank(plugin_dir, bank_name)
-        # Clean from default_banks, truck_profiles, and event_mapping
         self.app.plugin_config["default_banks"] = [
             b for b in self.app.plugin_config.get("default_banks", []) if b != bank_name
         ]
@@ -454,6 +544,7 @@ class BanksTab(ctk.CTkFrame):
         self.app.plugin_config.get("event_mapping", {}).pop(bank_name, None)
         self.app.save_plugin_config_now()
         self.refresh_banks()
+        self.sync_stock_with_active_banks(apply_to_disk=True)
 
     def _open_guid_wizard(self, entry: BankEntry) -> None:
         existing = self.app.plugin_config.get("event_mapping", {}).get(entry.name, {})
@@ -513,6 +604,14 @@ class BanksTab(ctk.CTkFrame):
         self.app.settings.data["stock_replace_flags"] = {k: v.get() for k, v in self._stock_vars.items()}
         self.app.settings.save()
 
+    def _on_manual_stock_switch(self) -> None:
+        self._save_stock_flags()
+        flags = {k: v.get() for k, v in self._stock_vars.items()}
+        if not any(flags.values()):
+            self._on_restore_stock()
+        else:
+            self._on_apply_stock()
+
     def _get_custom_docs_dir(self) -> Path | None:
         raw = self.app.settings.data.get("custom_docs_paths", {}).get(self.app.active_game, "")
         return Path(raw) if raw else None
@@ -529,6 +628,9 @@ class BanksTab(ctk.CTkFrame):
     def _on_apply_stock(self) -> None:
         self._save_stock_flags()
         flags = {k: v.get() for k, v in self._stock_vars.items()}
+        if not any(flags.values()):
+            self._on_restore_stock()
+            return
         res = apply_stock_sound_replacement(
             self.app.active_game, flags, custom_docs_dir=self._get_custom_docs_dir()
         )
@@ -536,6 +638,9 @@ class BanksTab(ctk.CTkFrame):
         self._lbl_stock_status.configure(text=res.message, text_color=color)
 
     def _on_restore_stock(self) -> None:
+        for v in self._stock_vars.values():
+            v.set(False)
+        self._save_stock_flags()
         res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
         color = P.STATUS_ORANGE if res.game_running else P.ACCENT_BRIGHT
         self._lbl_stock_status.configure(text=res.message, text_color=color)

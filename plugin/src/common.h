@@ -13,7 +13,7 @@
 namespace common
 {
     inline constexpr const char* plugin_name = "TS-Sound-Studio";
-    inline constexpr const char* plugin_version = "2.1.0";
+    inline constexpr const char* plugin_version = "2.2.0";
 
     inline FMOD_GUID get_guid(const std::string& s_guid)
     {

@@ -94,9 +94,11 @@ bool config::load_config()
     if (j.contains("dsp") && j["dsp"].is_object())
     {
         const auto& d = j["dsp"];
-        dsp.enabled = get_or<bool>(d, "enabled", true);
-        dsp.camera_tracking = get_or<bool>(d, "camera_tracking", true);
+        dsp.enabled = get_or<bool>(d, "enabled", false);
+        dsp.camera_tracking = get_or<bool>(d, "camera_tracking", false);
         dsp.cabin_muffle_hz = std::clamp(get_or<float>(d, "cabin_muffle_hz", 1400.0f), 350.0f, 6000.0f);
+        dsp.open_window_hz = std::clamp(get_or<float>(d, "open_window_hz", 18000.0f), 3000.0f, 20000.0f);
+        dsp.muffle_strength = std::clamp(get_or<float>(d, "muffle_strength", 0.70f), 0.0f, 1.0f);
         dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 0.0f), -12.0f, 15.0f);
         dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 600.0f);
         dsp.window_bass_comp_db = std::clamp(get_or<float>(d, "window_bass_comp_db", 3.5f), 0.0f, 12.0f);
@@ -206,6 +208,8 @@ bool config::save_config() const
         {"enabled", dsp.enabled},
         {"camera_tracking", dsp.camera_tracking},
         {"cabin_muffle_hz", dsp.cabin_muffle_hz},
+        {"open_window_hz", dsp.open_window_hz},
+        {"muffle_strength", dsp.muffle_strength},
         {"bass_gain_db", dsp.bass_gain_db},
         {"low_crossover_hz", dsp.low_crossover_hz},
         {"window_bass_comp_db", dsp.window_bass_comp_db},

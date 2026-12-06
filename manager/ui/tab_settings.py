@@ -23,14 +23,28 @@ class SettingsTab(ctk.CTkScrollableFrame):
         return self.app.i18n.t(key, **kwargs)
 
     def _build_ui(self) -> None:
-        # 1. Localization Card
-        c_lang = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
+        # 1. Localization Card + Pro Mode switch
+        c_lang = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
         c_lang.pack(fill="x", pady=(0, 10))
 
+        lhdr = ctk.CTkFrame(c_lang, fg_color="transparent")
+        lhdr.pack(fill="x", padx=14, pady=(12, 8))
+
         self._hdr_main = ctk.CTkLabel(
-            c_lang, text="", font=ctk.CTkFont(size=15, weight="bold"), text_color=P.ACCENT_BRIGHT
+            lhdr, text="", font=ctk.CTkFont(size=15, weight="bold"), text_color=P.ACCENT_BRIGHT
         )
-        self._hdr_main.pack(anchor="w", padx=14, pady=(12, 8))
+        self._hdr_main.pack(side="left")
+
+        self._pro_var = ctk.BooleanVar(value=self.app.is_pro_mode())
+        self._sw_pro = ctk.CTkSwitch(
+            lhdr,
+            text="Режим профи",
+            variable=self._pro_var,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=P.TEXT_MUTED,
+            command=lambda: self.app.set_pro_mode(bool(self._pro_var.get())),
+        )
+        self._sw_pro.pack(side="right")
 
         lrow = ctk.CTkFrame(c_lang, fg_color="transparent")
         lrow.pack(fill="x", padx=14, pady=(0, 14))
@@ -51,7 +65,7 @@ class SettingsTab(ctk.CTkScrollableFrame):
         ).pack(side="left")
 
         # 2. Game Paths Card (ETS2 + ATS)
-        c_paths = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
+        c_paths = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
         c_paths.pack(fill="x", pady=(0, 10))
 
         phdr = ctk.CTkFrame(c_paths, fg_color="transparent")
@@ -104,8 +118,8 @@ class SettingsTab(ctk.CTkScrollableFrame):
         self._path_status_lbl = ctk.CTkLabel(c_paths, text="", font=ctk.CTkFont(size=11), text_color=P.TEXT_MUTED)
         self._path_status_lbl.pack(anchor="w", padx=14, pady=(4, 12))
 
-        # 3. Behavior & Integration Toggles
-        c_beh = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=10)
+        # 3. Behavior & Integration Toggles (core visible, extras in Pro Mode)
+        c_beh = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
         c_beh.pack(fill="x", pady=(0, 10))
 
         self._hdr_beh = ctk.CTkLabel(
@@ -122,17 +136,30 @@ class SettingsTab(ctk.CTkScrollableFrame):
         )
         self._var_toasts = ctk.BooleanVar(value=bool(sdata.get("notifications_enabled", True)))
 
-        self._sw_autostart = ctk.CTkSwitch(c_beh, text="", variable=self._var_autostart, command=self._save_behavior)
-        self._sw_tray = ctk.CTkSwitch(c_beh, text="", variable=self._var_tray, command=self._save_behavior)
-        self._sw_autoupdate = ctk.CTkSwitch(c_beh, text="", variable=self._var_autoupdate, command=self._save_behavior)
         self._sw_automute = ctk.CTkSwitch(c_beh, text="", variable=self._var_automute, command=self._save_behavior)
-        self._sw_toasts = ctk.CTkSwitch(c_beh, text="", variable=self._var_toasts, command=self._save_behavior)
+        self._sw_automute.pack(anchor="w", padx=16, pady=6)
 
-        for sw in (self._sw_automute, self._sw_toasts, self._sw_tray, self._sw_autostart, self._sw_autoupdate):
+        self._pro_beh_frame = ctk.CTkFrame(c_beh, fg_color="transparent")
+        self._sw_toasts = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_toasts, command=self._save_behavior)
+        self._sw_tray = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_tray, command=self._save_behavior)
+        self._sw_autostart = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_autostart, command=self._save_behavior)
+        self._sw_autoupdate = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_autoupdate, command=self._save_behavior)
+
+        for sw in (self._sw_toasts, self._sw_tray, self._sw_autostart, self._sw_autoupdate):
             sw.pack(anchor="w", padx=16, pady=6)
+
         ctk.CTkFrame(c_beh, height=8, fg_color="transparent").pack()
 
+        self.refresh_pro_mode()
         self.refresh_texts()
+
+    def refresh_pro_mode(self) -> None:
+        pro = self.app.is_pro_mode()
+        self._pro_var.set(pro)
+        if pro:
+            self._pro_beh_frame.pack(fill="x")
+        else:
+            self._pro_beh_frame.pack_forget()
 
     def refresh_texts(self) -> None:
         self._hdr_main.configure(text=self._t("settings_title"))
