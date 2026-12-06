@@ -105,10 +105,10 @@
   ],
   "launcher": {
     "title": "Официальный мультиплеер-лаунчер",
-    "subtitle": "Полная совместимость с LMMP, TruckersMP и SCS Конвоями",
+    "subtitle": "Полная совместимость с LMMP и SCS Конвоями",
     "description": "TS-Sound-Studio работает исключительно через официальный SCS Telemetry SDK — без вмешательства в память игры и без DirectX-оверлеев. Безопасно используйте любимые звуки двигателей и кабины в мультиплеере и конвоях.",
     "download_label": "Скачать официальный лаунчер",
-    "download_url": "https://github.com/nordq4/TS-Sound-Studio/releases",
+    "download_url": "https://github.com/nordq4/TS-Sound-Studio/releases/latest",
     "badges": ["SCS Telemetry SDK", "MP Safe", "ETS2 + ATS", "LMMP / Convoy Ready"],
     "links": [
       {"label": "GitHub проекта", "url": "https://github.com/nordq4/TS-Sound-Studio"},

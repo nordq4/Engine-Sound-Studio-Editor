@@ -106,6 +106,12 @@ def check_github_updates(timeout: float = 6.0) -> dict[str, Any]:
         result["ok"] = True
         result["latest_version"] = latest_tag.lstrip("vV")
         result["download_url"] = str(payload.get("html_url") or result["download_url"])
+        for asset in payload.get("assets", []):
+            aname = str(asset.get("name") or "")
+            aurl = str(asset.get("browser_download_url") or "")
+            if aname.lower().endswith("setup.exe") and aurl:
+                result["download_url"] = aurl
+                break
         result["release_notes"] = str(payload.get("body") or "")
         result["has_update"] = _parse_version_tuple(latest_tag) > _parse_version_tuple(APP_VERSION)
     except Exception as exc:

@@ -89,10 +89,21 @@ class LauncherTab(ctk.CTkScrollableFrame):
         )
         self._btn_check_upd.pack(side="right")
 
+        self._upd_row = ctk.CTkFrame(ver_card, fg_color="transparent")
+        self._upd_row.pack(fill="x", padx=16, pady=(0, 12))
+
         self._upd_status = ctk.CTkLabel(
-            ver_card, text="", font=ctk.CTkFont(size=12), text_color=P.TEXT_MUTED, anchor="w"
+            self._upd_row, text="", font=ctk.CTkFont(size=12), text_color=P.TEXT_MUTED, anchor="w"
         )
-        self._upd_status.pack(fill="x", padx=16, pady=(0, 12))
+        self._upd_status.pack(side="left", fill="x", expand=True)
+
+        self._btn_download_update = ctk.CTkButton(
+            self._upd_row,
+            text="⬇ Скачать обновление",
+            width=190,
+            height=30,
+            command=lambda: self._latest_url and webbrowser.open(self._latest_url),
+        )
 
         self.refresh_texts()
         self.render_remote_data()
@@ -108,7 +119,7 @@ class LauncherTab(ctk.CTkScrollableFrame):
         self._hero_sub.configure(text=ld.get("subtitle", ""))
         self._hero_desc.configure(text=ld.get("description", ""))
         self._btn_download_launcher.configure(text=f"⬇  {ld.get('download_label', 'Скачать официальный лаунчер')}")
-        self._launcher_url = ld.get("download_url", "https://github.com/nordq4/TS-Sound-Studio/releases")
+        self._launcher_url = ld.get("download_url", "https://github.com/nordq4/TS-Sound-Studio/releases/latest")
 
         for w in self._badges_row.winfo_children():
             w.destroy()
@@ -155,18 +166,25 @@ class LauncherTab(ctk.CTkScrollableFrame):
 
     def _apply_update_result(self, res: dict) -> None:
         self._btn_check_upd.configure(state="normal")
+        if hasattr(self.app, "apply_update_status"):
+            self.app.apply_update_status(res)
         if not res.get("ok"):
+            self._btn_download_update.pack_forget()
             self._upd_status.configure(
                 text=f"Не удалось проверить обновления: {res.get('error', '')}", text_color=P.STATUS_ORANGE
             )
             return
         if res.get("has_update"):
             self._latest_url = res.get("download_url", self._latest_url)
+            latest_ver = res.get("latest_version", "")
             self._upd_status.configure(
-                text=self._t("launcher_new_version", latest=res.get("latest_version", "")),
+                text=self._t("launcher_new_version", latest=latest_ver),
                 text_color=P.STATUS_GREEN,
             )
+            self._btn_download_update.configure(text=f"⬇ Скачать v{latest_ver}")
+            self._btn_download_update.pack(side="right")
         else:
+            self._btn_download_update.pack_forget()
             self._upd_status.configure(
                 text=self._t("launcher_up_to_date", version=APP_VERSION),
                 text_color=P.ACCENT_BRIGHT,

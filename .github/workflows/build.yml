@@ -99,20 +99,27 @@ jobs:
             dist/TS-Sound-Studio.exe
             plugin/compiled/ts-fmod-plugin.dll
 
+      - name: Read app version for Release tag
+        shell: pwsh
+        run: |
+          $ver = python -c "from manager.version import APP_VERSION; print(APP_VERSION)"
+          echo "RELEASE_TAG=v$ver" >> $env:GITHUB_ENV
+          echo "APP_VER=$ver" >> $env:GITHUB_ENV
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('TS-Sound-Studio {0}', github.ref_name) || 'TS-Sound-Studio (Latest Build)' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || env.RELEASE_TAG }}
+          name: ${{ format('TS-Sound-Studio v{0}', env.APP_VER) }}
           make_latest: true
           generate_release_notes: true
           body: |
-            ### Скачать TS-Sound-Studio (Windows x64)
+            ### Скачать TS-Sound-Studio v${{ env.APP_VER }} (Windows x64)
             - **`TS-Sound-Studio-Setup.exe`** — полноценный установщик Windows (рекомендуется)
             - **`TS-Sound-Studio.exe`** — портативная версия (один файл, не требует установки)
             - **`ts-fmod-plugin.dll`** — скомпилированный C++ плагин (уже встроен внутрь `.exe`, приложен отдельно для ручной установки)
 
-            > Безопасно для мультиплеера (TruckersMP / LMMP / SCS Конвои): чистый SCS Telemetry SDK, без вмешательства в память игры.
+            > Безопасно для мультиплеера (LMMP / SCS Конвои): чистый SCS Telemetry SDK, без вмешательства в память игры.
           files: |
             dist/TS-Sound-Studio-Setup.exe
             dist/TS-Sound-Studio.exe

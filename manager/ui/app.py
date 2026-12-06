@@ -187,13 +187,27 @@ class TSSoundStudioApp(_BaseWindow):
         )
         self._btn_dim.pack(side="left", padx=(0, 10), pady=10)
 
-        # Right side of top bar: brand title
+        # Right side of top bar: brand title + quick Check Updates button
         ctk.CTkLabel(
             self._topbar,
             text=f"❄  {APP_NAME}  v{APP_VERSION}",
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=P.ACCENT_BRIGHT,
-        ).pack(side="right", padx=16)
+        ).pack(side="right", padx=(6, 16))
+
+        self._update_download_url: str = ""
+        self._btn_top_update = ctk.CTkButton(
+            self._topbar,
+            text="↻ Обновления",
+            width=145,
+            height=28,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
+            font=ctk.CTkFont(size=12),
+            command=self._on_top_update_clicked,
+        )
+        self._btn_top_update.pack(side="right", padx=(6, 4), pady=10)
 
         # Left Sidebar
         self._sidebar = ctk.CTkFrame(self, fg_color=P.BG_SIDEBAR, width=236, corner_radius=0)
@@ -423,6 +437,8 @@ class TSSoundStudioApp(_BaseWindow):
         for k, icon, tkey in mapping:
             if k in self._nav_buttons:
                 self._nav_buttons[k].configure(text=f"  {icon}  {t(tkey)}")
+        if not self._update_download_url:
+            self._btn_top_update.configure(text=f"↻ {t('launcher_check_updates')}")
 
     def _on_language_changed(self, _lang_code: str) -> None:
         self._update_nav_texts()
@@ -639,6 +655,48 @@ class TSSoundStudioApp(_BaseWindow):
         self._tabs["catalog"].render_cards()
         self._tabs["launcher"].render_remote_data()
         self._tabs["donate"].render_remote_data()
+
+    def _on_top_update_clicked(self) -> None:
+        if self._update_download_url:
+            import webbrowser
+
+            webbrowser.open(self._update_download_url)
+            return
+        self._btn_top_update.configure(text="⏳ Проверка...", state="disabled")
+        self._tabs["launcher"].check_updates_async()
+
+    def apply_update_status(self, res: dict[str, Any]) -> None:
+        self._btn_top_update.configure(state="normal")
+        if res.get("ok") and res.get("has_update"):
+            ver = res.get("latest_version", "")
+            self._update_download_url = str(res.get("download_url") or "")
+            self._btn_top_update.configure(
+                text=f"⬇ Обновить v{ver}",
+                fg_color=P.ACCENT,
+                hover_color=P.ACCENT_HOVER,
+                text_color=P.TEXT_ON_ACCENT,
+            )
+        elif res.get("ok"):
+            self._update_download_url = ""
+            self._btn_top_update.configure(
+                text=f"✓ v{APP_VERSION}",
+                fg_color=P.BG_INPUT,
+                hover_color=P.BG_HOVER,
+                text_color=P.STATUS_GREEN,
+            )
+            def _reset_btn() -> None:
+                if not self._update_download_url:
+                    self._btn_top_update.configure(
+                        text=f"↻ {self.i18n.t('launcher_check_updates')}",
+                        text_color=P.TEXT_PRIMARY,
+                    )
+
+            self.after(4000, _reset_btn)
+        else:
+            self._btn_top_update.configure(
+                text=f"↻ {self.i18n.t('launcher_check_updates')}",
+                text_color=P.STATUS_ORANGE,
+            )
 
     def _startup_background_tasks(self) -> None:
         fetched, _ = self.remote_service.fetch_remote()

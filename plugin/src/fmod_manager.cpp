@@ -274,6 +274,89 @@ void fmod_manager::release_dsp_chain()
     }
 }
 
+void fmod_manager::sanitize_master_bank_dsps(const bool lock_buses)
+{
+    // SCS ETS2/ATS master.bank contains built-in SFXReverb on [Grp cabin] and 3-EQ filters on
+    // [Rtn window_out / window_left / window_right] whose parameters are dynamically configured by the
+    // game engine from interior_sound_config.sii since 1.43. In a standalone FMOD Studio instance those
+    // DSPs run at raw uninitialized defaults, producing a harsh metallic "tin can" box reverb even when
+    // windows are closed. Bypassing ONLY master.bank's bus-level reverb/EQ DSPs keeps all mod event DSPs
+    // intact while eliminating the tin-can coloration completely.
+    if (master_bank_ == nullptr || system_ == nullptr) return;
+
+    int bus_count = 0;
+    if (master_bank_->getBusCount(&bus_count) != FMOD_OK || bus_count <= 0) return;
+
+    std::vector<FMOD::Studio::Bus*> buses(static_cast<size_t>(bus_count), nullptr);
+    int actual_count = 0;
+    if (master_bank_->getBusList(buses.data(), bus_count, &actual_count) != FMOD_OK) return;
+
+    if (lock_buses)
+    {
+        for (int i = 0; i < actual_count; ++i)
+        {
+            if (buses[i] != nullptr)
+            {
+                buses[i]->lockChannelGroup();
+            }
+        }
+        system_->flushCommands();
+    }
+
+    int bypassed_now = 0;
+    for (int i = 0; i < actual_count; ++i)
+    {
+        if (buses[i] == nullptr) continue;
+        FMOD::ChannelGroup* cg = nullptr;
+        if (buses[i]->getChannelGroup(&cg) != FMOD_OK || cg == nullptr) continue;
+
+        int num_dsps = 0;
+        if (cg->getNumDSPs(&num_dsps) != FMOD_OK || num_dsps <= 0) continue;
+
+        for (int d = 0; d < num_dsps; ++d)
+        {
+            FMOD::DSP* dsp = nullptr;
+            if (cg->getDSP(d, &dsp) != FMOD_OK || dsp == nullptr) continue;
+            // Never touch our own software EQ DSP chain
+            if (dsp == dsp_three_eq_ || dsp == dsp_resonance_eq_) continue;
+
+            FMOD_DSP_TYPE type = FMOD_DSP_TYPE_UNKNOWN;
+            if (dsp->getType(&type) != FMOD_OK) continue;
+
+            const bool is_unconfigured_master_fx =
+                type == FMOD_DSP_TYPE_SFXREVERB ||
+                type == FMOD_DSP_TYPE_CONVOLUTIONREVERB ||
+                type == FMOD_DSP_TYPE_ECHO ||
+                type == FMOD_DSP_TYPE_ITECHO ||
+                type == FMOD_DSP_TYPE_DELAY ||
+                type == FMOD_DSP_TYPE_THREE_EQ ||
+                type == FMOD_DSP_TYPE_MULTIBAND_EQ ||
+                type == FMOD_DSP_TYPE_PARAMEQ ||
+                type == FMOD_DSP_TYPE_LOWPASS ||
+                type == FMOD_DSP_TYPE_LOWPASS_SIMPLE ||
+                type == FMOD_DSP_TYPE_HIGHPASS ||
+                type == FMOD_DSP_TYPE_HIGHPASS_SIMPLE;
+
+            if (!is_unconfigured_master_fx) continue;
+
+            bool already_bypassed = false;
+            dsp->getBypass(&already_bypassed);
+            if (!already_bypassed)
+            {
+                dsp->setBypass(true);
+                ++bypassed_now;
+            }
+        }
+    }
+
+    if (bypassed_now > 0)
+    {
+        std::string msg = "[TS-Sound-Studio] Bypassed " + std::to_string(bypassed_now) +
+                          " uninitialized master.bank cabin reverb/EQ DSP(s) for clean natural sound";
+        scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+    }
+}
+
 void fmod_manager::update_dsp_parameters()
 {
     if (config == nullptr) return;
@@ -374,6 +457,7 @@ bool fmod_manager::init()
             scs_log_(SCS_LOG_TYPE_error, (std::string("[TS-Sound-Studio] Failed to load master.bank: ") + FMOD_ErrorString(res)).c_str());
             return false;
         }
+        sanitize_master_bank_dsps(true);
     }
     else
     {
@@ -1175,6 +1259,7 @@ void fmod_manager::write_runtime_status(const bool connected)
 
 void fmod_manager::tick(const float dt, const bool engine_running)
 {
+    const bool engine_just_started = engine_running && !engine_running_active_;
     engine_running_active_ = engine_running;
     check_hot_reload();
     update_master_gain(dt);
@@ -1184,11 +1269,17 @@ void fmod_manager::tick(const float dt, const bool engine_running)
         system_->update();
     }
 
+    if (engine_just_started)
+    {
+        sanitize_master_bank_dsps(false);
+    }
+
     const auto now = std::chrono::steady_clock::now();
     if (status_dirty_ ||
         std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 1500)
     {
         last_status_write_ = now;
+        sanitize_master_bank_dsps(false);
         write_runtime_status(true);
     }
 }

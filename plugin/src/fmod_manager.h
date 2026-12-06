@@ -78,6 +78,7 @@ class fmod_manager
     void apply_audio_device();
     void setup_dsp_chain();
     void release_dsp_chain();
+    void sanitize_master_bank_dsps(bool lock_buses = false);
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
