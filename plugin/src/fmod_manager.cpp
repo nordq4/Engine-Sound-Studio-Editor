@@ -209,40 +209,49 @@ void fmod_manager::setup_dsp_chain()
         return;
     }
 
-    // 1. 3-Band EQ (Bass Gain + Crossover + Open-Window Bass Comp & Mid/High Smoothing)
+    // 1. 3-Band EQ (12dB phase-clean slope to avoid metallic crossover ringing)
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_THREE_EQ, &dsp_three_eq_) == FMOD_OK && dsp_three_eq_ != nullptr)
     {
-        dsp_three_eq_->setParameterInt(FMOD_DSP_THREE_EQ_CROSSOVERSLOPE, FMOD_DSP_THREE_EQ_CROSSOVERSLOPE_24DB);
-        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHCROSSOVER, 2800.0f);
+        dsp_three_eq_->setParameterInt(FMOD_DSP_THREE_EQ_CROSSOVERSLOPE, FMOD_DSP_THREE_EQ_CROSSOVERSLOPE_12DB);
+        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHCROSSOVER, 4000.0f);
+        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWGAIN, 0.0f);
+        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_MIDGAIN, 0.0f);
+        dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHGAIN, 0.0f);
+        dsp_three_eq_->setBypass(true);
         master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_three_eq_);
     }
 
-    // 2. Multiband Parametric Resonance Filter ("Tin Can" open-window resonance suppressor + warm low shelf)
+    // 2. Multiband Parametric Filter (engages smoothly when windows open to remove metallic tin-can harshness)
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_MULTIBAND_EQ, &dsp_resonance_eq_) == FMOD_OK && dsp_resonance_eq_ != nullptr)
     {
-        // Band A: Peaking cut around 1850 Hz (metallic/hollow window resonance)
+        // Band A: Smooth peaking cut around 2200 Hz (open-window metallic resonance)
         dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_PEAKING);
-        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 1850.0f);
-        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 2.2f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 2200.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 1.4f);
         dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, 0.0f);
 
-        // Band B: Peaking cut around 3500 Hz (harsh tinny hiss)
-        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_PEAKING);
-        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 3500.0f);
-        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 1.9f);
+        // Band B: Gentle high-shelf attenuation above 4800 Hz (harsh open-window hiss)
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_HIGHSHELF);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 4800.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 0.707f);
         dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, 0.0f);
 
-        // Band C: Low-shelf warm compensation when windows are open
+        // Band C: Warm low-shelf compensation when windows are open
         dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWSHELF);
-        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, 140.0f);
+        dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, 120.0f);
         dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_Q, 0.707f);
         dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, 0.0f);
 
+        // Explicitly disable unused bands D & E
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_D_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
+        dsp_resonance_eq_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_E_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
+
+        dsp_resonance_eq_->setBypass(true);
         master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_resonance_eq_);
     }
 
     update_dsp_parameters();
-    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (THREE_EQ + Resonance Filter) initialized");
+    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (12dB THREE_EQ + Resonance Filter) initialized");
 }
 
 void fmod_manager::release_dsp_chain()
@@ -276,28 +285,33 @@ void fmod_manager::update_dsp_parameters()
 
     if (dsp_three_eq_ != nullptr)
     {
-        dsp_three_eq_->setBypass(!d.enabled);
-        if (d.enabled)
+        const float low_gain = std::clamp(d.bass_gain_db + win * d.window_bass_comp_db, -12.0f, 10.0f);
+        const float mid_gain = std::clamp(-win * d.tin_can_cut_db * 0.35f, -12.0f, 0.0f);
+        const float high_gain = std::clamp(-win * d.tin_can_cut_db * 0.25f, -12.0f, 0.0f);
+        const bool is_flat = (std::fabs(low_gain) < 0.05f && std::fabs(mid_gain) < 0.05f && std::fabs(high_gain) < 0.05f);
+
+        // Bypass completely when disabled or flat (bit-perfect natural sound at closed windows)
+        dsp_three_eq_->setBypass(!d.enabled || is_flat);
+        if (d.enabled && !is_flat)
         {
-            const float low_gain = std::clamp(d.bass_gain_db + win * d.window_bass_comp_db, -80.0f, 10.0f);
-            const float mid_gain = std::clamp(-win * d.tin_can_cut_db * 0.55f, -80.0f, 10.0f);
-            const float high_gain = std::clamp(-win * d.tin_can_cut_db * 0.40f, -80.0f, 10.0f);
             dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWGAIN, low_gain);
             dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_MIDGAIN, mid_gain);
             dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHGAIN, high_gain);
-            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWCROSSOVER, std::clamp(d.low_crossover_hz, 60.0f, 600.0f));
+            dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWCROSSOVER, std::clamp(d.low_crossover_hz, 60.0f, 400.0f));
         }
     }
 
     if (dsp_resonance_eq_ != nullptr)
     {
-        dsp_resonance_eq_->setBypass(!d.enabled);
-        if (d.enabled)
+        // Only engage open-window tin-can suppressor when windows are actually open
+        const bool active = d.enabled && (win >= 0.01f);
+        dsp_resonance_eq_->setBypass(!active);
+        if (active)
         {
-            const float cut_a = std::clamp(-win * d.tin_can_cut_db, -30.0f, 0.0f);
-            const float cut_b = std::clamp(-win * d.tin_can_cut_db * 0.75f, -30.0f, 0.0f);
-            const float shelf_c = std::clamp(win * d.window_bass_comp_db * 0.50f, 0.0f, 12.0f);
-            const float shelf_freq = std::clamp(d.low_crossover_hz * 0.65f, 50.0f, 300.0f);
+            const float cut_a = std::clamp(-win * d.tin_can_cut_db * 0.70f, -18.0f, 0.0f);
+            const float cut_b = std::clamp(-win * d.tin_can_cut_db * 0.45f, -18.0f, 0.0f);
+            const float shelf_c = std::clamp(win * d.window_bass_comp_db * 0.55f, 0.0f, 10.0f);
+            const float shelf_freq = std::clamp(d.low_crossover_hz * 0.65f, 60.0f, 240.0f);
 
             dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, cut_a);
             dsp_resonance_eq_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, cut_b);
@@ -663,15 +677,40 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
         scs_log_(SCS_LOG_TYPE_message, msg.c_str());
     }
 
-    // Ensure master bus ("") is registered even if not listed in mod guids
-    if (fmod_busses_map_.find("") == fmod_busses_map_.end())
+    // Register standard SCS Studio buses directly from master.bank if not already mapped via .bank.guids
+    static const char* kStandardBuses[] = {
+        "",
+        "outside",
+        "exterior",
+        "outside/exterior/truck_engine",
+        "outside/exterior/truck_exhaust",
+        "outside/exterior/truck_turbo",
+        "outside/exterior/truck_effects",
+        "outside/exterior/truck_noise",
+        "cabin/interior",
+        "game/navigation",
+        "game/ui"
+    };
+    for (const char* bname : kStandardBuses)
     {
-        FMOD::Studio::Bus* root_bus = nullptr;
-        if (system_->getBus("bus:/", &root_bus) == FMOD_OK && root_bus != nullptr)
+        if (fmod_busses_map_.find(bname) == fmod_busses_map_.end())
         {
-            fmod_busses_map_[""] = root_bus;
+            std::string full_path = std::string("bus:/") + bname;
+            FMOD::Studio::Bus* bus = nullptr;
+            if (system_->getBus(full_path.c_str(), &bus) == FMOD_OK && bus != nullptr)
+            {
+                fmod_busses_map_[bname] = bus;
+            }
         }
     }
+
+    // Explicitly initialize master.bank global acoustics to clean closed-cabin defaults (no tunnel echo, centered head)
+    set_global_parameter("cabin_out", 0.0f);
+    set_global_parameter("cabin_type", 0.0f);
+    set_global_parameter("surr_type", 0.0f);
+    set_global_parameter("cabin_rot", 0.0f);
+    set_global_parameter("wnd_left", wnd_left_);
+    set_global_parameter("wnd_right", wnd_right_);
 
     apply_category_volumes();
     status_dirty_ = true;
@@ -708,15 +747,15 @@ void fmod_manager::apply_category_volumes()
     if (config == nullptr) return;
     const auto& v = config->volumes;
 
-    // FMOD Studio buses
-    set_bus_volume("outside/exterior/truck_engine", v.engine);
-    set_bus_volume("outside/exterior/truck_exhaust", v.exhaust);
-    set_bus_volume("outside/exterior/truck_turbo", v.turbo);
-    set_bus_volume("outside/exterior/truck_effects", v.brakes);
+    // Apply volumes to dedicated Studio buses; only scale event instances when no dedicated bus exists
+    const bool has_eng_bus = (set_bus_volume("outside/exterior/truck_engine", v.engine) == FMOD_OK);
+    const bool has_exh_bus = (set_bus_volume("outside/exterior/truck_exhaust", v.exhaust) == FMOD_OK);
+    const bool has_trb_bus = (set_bus_volume("outside/exterior/truck_turbo", v.turbo) == FMOD_OK);
+    const bool has_fx_bus = (set_bus_volume("outside/exterior/truck_effects", v.brakes) == FMOD_OK);
     set_bus_volume("outside/exterior/truck_noise", v.environment);
-    set_bus_volume("cabin/interior", v.interior);
+    const bool has_int_bus = (set_bus_volume("cabin/interior", v.interior) == FMOD_OK);
     set_bus_volume("game/navigation", v.navigation);
-    set_bus_volume("game/ui", v.warnings);
+    const bool has_ui_bus = (set_bus_volume("game/ui", v.warnings) == FMOD_OK);
 
     // Environment / exterior attenuation when windows are closed vs open
     const float win = (config->dsp.window_open_override >= 0.0f)
@@ -726,7 +765,6 @@ void fmod_manager::apply_category_volumes()
     set_bus_volume("outside", ext_gain);
     set_bus_volume("exterior", ext_gain);
 
-    // Per-event instance gains so mods without dedicated sub-buses still honor every slider
     auto set_slot_vol = [&](const std::string& slot, float gain) {
         if (auto* ev = get_slot_event(slot))
         {
@@ -734,31 +772,34 @@ void fmod_manager::apply_category_volumes()
         }
     };
 
-    set_slot_vol("engine", v.engine);
-    set_slot_vol("start_bad", v.engine);
-    set_slot_vol("exhaust", v.exhaust);
-    set_slot_vol("turbo", v.turbo);
+    // Keep event instance gain at 1.0 when its Studio bus already handles volume (prevents double attenuation!)
+    set_slot_vol("engine", has_eng_bus ? 1.0f : v.engine);
+    set_slot_vol("start_bad", has_eng_bus ? 1.0f : v.engine);
+    set_slot_vol("exhaust", has_exh_bus ? 1.0f : v.exhaust);
+    set_slot_vol("turbo", has_trb_bus ? 1.0f : v.turbo);
 
-    set_slot_vol("air_brake", v.brakes);
-    set_slot_vol("park_brake", v.brakes);
-    set_slot_vol("park_brake_off", v.brakes);
-    set_slot_vol("stick_retarder", v.brakes);
+    set_slot_vol("air_brake", has_fx_bus ? 1.0f : v.brakes);
+    set_slot_vol("park_brake", has_fx_bus ? 1.0f : v.brakes);
+    set_slot_vol("park_brake_off", has_fx_bus ? 1.0f : v.brakes);
+    set_slot_vol("stick_retarder", has_fx_bus ? 1.0f : v.brakes);
 
-    set_slot_vol("blinker_on", v.interior);
-    set_slot_vol("blinker_off", v.interior);
-    set_slot_vol("stick_blinker", v.interior);
-    set_slot_vol("stick_blinker_off", v.interior);
-    set_slot_vol("stick_high_beam", v.interior);
-    set_slot_vol("stick_lights", v.interior);
-    set_slot_vol("stick_wipers", v.interior);
-    set_slot_vol("stick_hazard_warning", v.interior);
-    set_slot_vol("stick_light_horn", v.interior);
-    set_slot_vol("window_move", v.interior);
-    set_slot_vol("window_click", v.interior);
+    const float int_ev_vol = has_int_bus ? 1.0f : v.interior;
+    set_slot_vol("blinker_on", int_ev_vol);
+    set_slot_vol("blinker_off", int_ev_vol);
+    set_slot_vol("stick_blinker", int_ev_vol);
+    set_slot_vol("stick_blinker_off", int_ev_vol);
+    set_slot_vol("stick_high_beam", int_ev_vol);
+    set_slot_vol("stick_lights", int_ev_vol);
+    set_slot_vol("stick_wipers", int_ev_vol);
+    set_slot_vol("stick_hazard_warning", int_ev_vol);
+    set_slot_vol("stick_light_horn", int_ev_vol);
+    set_slot_vol("window_move", int_ev_vol);
+    set_slot_vol("window_click", int_ev_vol);
 
-    set_slot_vol("air_warning", v.warnings);
-    set_slot_vol("warning_generic", v.warnings);
-    set_slot_vol("reverse", v.warnings);
+    const float warn_ev_vol = has_ui_bus ? 1.0f : v.warnings;
+    set_slot_vol("air_warning", warn_ev_vol);
+    set_slot_vol("warning_generic", warn_ev_vol);
+    set_slot_vol("reverse", warn_ev_vol);
 }
 
 void fmod_manager::update_master_gain(const float dt)

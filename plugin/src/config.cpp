@@ -95,10 +95,10 @@ bool config::load_config()
     {
         const auto& d = j["dsp"];
         dsp.enabled = get_or<bool>(d, "enabled", true);
-        dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 2.5f), -12.0f, 15.0f);
-        dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 220.0f), 60.0f, 600.0f);
-        dsp.window_bass_comp_db = std::clamp(get_or<float>(d, "window_bass_comp_db", 4.0f), 0.0f, 12.0f);
-        dsp.tin_can_cut_db = std::clamp(get_or<float>(d, "tin_can_cut_db", 5.5f), 0.0f, 15.0f);
+        dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 0.0f), -12.0f, 15.0f);
+        dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 600.0f);
+        dsp.window_bass_comp_db = std::clamp(get_or<float>(d, "window_bass_comp_db", 3.5f), 0.0f, 12.0f);
+        dsp.tin_can_cut_db = std::clamp(get_or<float>(d, "tin_can_cut_db", 4.5f), 0.0f, 15.0f);
         dsp.window_open_override = get_or<float>(d, "window_open_override", -1.0f);
         dsp.window_left_open_key = get_or<std::string>(d, "window_left_open_key", "");
         dsp.window_left_close_key = get_or<std::string>(d, "window_left_close_key", "");

@@ -10,23 +10,23 @@
 struct volume_settings_t
 {
     float master = 0.75f;
-    float engine = 0.55f;
-    float exhaust = 0.55f;
-    float turbo = 0.50f;
-    float brakes = 0.70f;
-    float interior = 0.75f;
-    float warnings = 0.75f;
-    float navigation = 0.75f;
-    float environment = 0.50f;
+    float engine = 0.65f;
+    float exhaust = 0.65f;
+    float turbo = 0.55f;
+    float brakes = 0.75f;
+    float interior = 0.80f;
+    float warnings = 0.80f;
+    float navigation = 0.80f;
+    float environment = 0.85f;
 };
 
 struct dsp_settings_t
 {
     bool enabled = true;
-    float bass_gain_db = 2.5f;
-    float low_crossover_hz = 220.0f;
-    float window_bass_comp_db = 4.0f;
-    float tin_can_cut_db = 5.5f;
+    float bass_gain_db = 0.0f;
+    float low_crossover_hz = 180.0f;
+    float window_bass_comp_db = 3.5f;
+    float tin_can_cut_db = 4.5f;
     // -1.0 means automatic tracking via window keys; 0.0..1.0 forces a fixed window openness level
     float window_open_override = -1.0f;
     std::string window_left_open_key;

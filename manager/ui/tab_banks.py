@@ -148,6 +148,17 @@ class BanksTab(ctk.CTkFrame):
             sw.pack(side="left", padx=(0, 14))
             self._stock_switches[key] = sw
 
+        self._btn_pick_docs = ctk.CTkButton(
+            controls_row,
+            text="📁",
+            width=36,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
+            command=self._on_pick_profiles_dir,
+        )
+        self._btn_pick_docs.pack(side="right", padx=(6, 0))
+
         self._btn_restore_stock = ctk.CTkButton(
             controls_row,
             text="",
@@ -502,18 +513,32 @@ class BanksTab(ctk.CTkFrame):
         self.app.settings.data["stock_replace_flags"] = {k: v.get() for k, v in self._stock_vars.items()}
         self.app.settings.save()
 
+    def _get_custom_docs_dir(self) -> Path | None:
+        raw = self.app.settings.data.get("custom_docs_paths", {}).get(self.app.active_game, "")
+        return Path(raw) if raw else None
+
+    def _on_pick_profiles_dir(self) -> None:
+        chosen = filedialog.askdirectory(
+            title=f"Выберите папку документов {self.app.active_game} (где лежат profiles / steam_profiles)"
+        )
+        if chosen:
+            self.app.settings.data.setdefault("custom_docs_paths", {})[self.app.active_game] = chosen
+            self.app.settings.save()
+            self._lbl_stock_status.configure(text=f"Папка профилей: {chosen}", text_color=P.ACCENT_BRIGHT)
+
     def _on_apply_stock(self) -> None:
         self._save_stock_flags()
         flags = {k: v.get() for k, v in self._stock_vars.items()}
-        res = apply_stock_sound_replacement(self.app.active_game, flags)
-        self._lbl_stock_status.configure(
-            text=res.message,
-            text_color=P.STATUS_GREEN if res.profiles_updated > 0 else P.STATUS_ORANGE,
+        res = apply_stock_sound_replacement(
+            self.app.active_game, flags, custom_docs_dir=self._get_custom_docs_dir()
         )
+        color = P.STATUS_ORANGE if (res.game_running or res.profiles_updated == 0) else P.STATUS_GREEN
+        self._lbl_stock_status.configure(text=res.message, text_color=color)
 
     def _on_restore_stock(self) -> None:
-        res = restore_stock_sounds(self.app.active_game)
-        self._lbl_stock_status.configure(text=res.message, text_color=P.ACCENT_BRIGHT)
+        res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
+        color = P.STATUS_ORANGE if res.game_running else P.ACCENT_BRIGHT
+        self._lbl_stock_status.configure(text=res.message, text_color=color)
 
     def set_banner(self, text: str, is_error: bool = False) -> None:
         self._banner.configure(text=text, text_color=P.DANGER if is_error else P.ACCENT_BRIGHT)

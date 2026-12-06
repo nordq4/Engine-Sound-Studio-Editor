@@ -342,8 +342,11 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
         g_prev_wipers = g_telemetry.wipers;
     }
 
-    // Head rotation / cabin orientation global parameter
-    g_fmod->set_global_parameter("cabin_rot", g_telemetry.head_offset.orientation.heading * 360.0f);
+    // Head rotation / cabin orientation global parameter (master.bank expects radians in [-3.15, +3.15])
+    float head_h = g_telemetry.head_offset.orientation.heading;
+    if (head_h > 0.5f) head_h -= 1.0f;
+    const float cabin_rot_rad = std::clamp(head_h * 6.2831853f, -3.14159f, 3.14159f);
+    g_fmod->set_global_parameter("cabin_rot", cabin_rot_rad);
 
     // 6. Tick FMOD (fades, mute/dim, 1s hot-reload, status heartbeat)
     g_fmod->tick(dt, engine_running);

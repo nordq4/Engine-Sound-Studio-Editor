@@ -125,11 +125,17 @@ class TestGameSoundReplacer(unittest.TestCase):
             cfg = prof / "config_local.cfg"
             original = (
                 'uset s_truck_engine_volume "0.75"\n'
+                'uset s_truck_engine_mute "0"\n'
                 'uset s_truck_exhaust_volume "0.8"\n'
+                'uset s_truck_exhaust_mute "0"\n'
                 'uset s_truck_turbo_volume "0.65"\n'
+                'uset s_truck_turbo_mute "0"\n'
                 'uset s_interior_volume "0.9"\n'
+                'uset s_interior_mute "0"\n'
                 'uset s_ambient_volume "0.5"\n'
+                'uset s_ambient_mute "0"\n'
                 'uset s_navigation_volume "1.0"\n'
+                'uset s_navigation_mute "0"\n'
             )
             cfg.write_text(original, encoding="utf-8")
 
@@ -141,17 +147,24 @@ class TestGameSoundReplacer(unittest.TestCase):
             self.assertEqual(res.profiles_updated, 1)
             modified = cfg.read_text(encoding="utf-8")
             self.assertIn('uset s_truck_engine_volume "0"', modified)
+            self.assertIn('uset s_truck_engine_mute "1"', modified)
             self.assertIn('uset s_truck_exhaust_volume "0"', modified)
+            self.assertIn('uset s_truck_exhaust_mute "1"', modified)
             self.assertIn('uset s_truck_turbo_volume "0"', modified)
+            self.assertIn('uset s_truck_turbo_mute "1"', modified)
             self.assertIn('uset s_ambient_volume "0"', modified)
+            self.assertIn('uset s_ambient_mute "1"', modified)
             self.assertIn('uset s_interior_volume "0.9"', modified)
+            self.assertIn('uset s_interior_mute "0"', modified)
             self.assertTrue((prof / "config_local.cfg.ts_sound_studio.bak").exists())
 
             restored = restore_stock_sounds("ETS2", custom_docs_dir=docs)
             self.assertEqual(restored.profiles_updated, 1)
             after_restore = cfg.read_text(encoding="utf-8")
             self.assertIn('uset s_truck_engine_volume "0.75"', after_restore)
+            self.assertIn('uset s_truck_engine_mute "0"', after_restore)
             self.assertIn('uset s_ambient_volume "0.5"', after_restore)
+            self.assertIn('uset s_ambient_mute "0"', after_restore)
             self.assertFalse((prof / "config_local.cfg.ts_sound_studio.bak").exists())
 
 
