@@ -22,6 +22,7 @@ from manager.core.config_sync import (
     save_plugin_config,
     trigger_bank_reload,
 )
+from manager.core.game_sound_replacer import detect_window_keys_from_profiles
 from manager.core.i18n import I18nManager
 from manager.core.paths import get_assets_dir, has_admin_key
 from manager.core.process_monitor import GameProcessMonitor
@@ -95,6 +96,7 @@ class TSSoundStudioApp(_BaseWindow):
             self.active_game = "ETS2"
 
         self.plugin_config: dict[str, Any] = load_plugin_config(self.get_active_plugin_data_dir())
+        self._auto_fill_window_keys_if_empty()
         self.runtime_status: dict[str, Any] = read_runtime_status(self.get_active_plugin_data_dir())
         self._running_game: str | None = None
         self._audio_devices: list[AudioDevice] = []
@@ -548,9 +550,23 @@ class TSSoundStudioApp(_BaseWindow):
         self.settings.save()
         self.reload_active_game_state()
 
+    def _auto_fill_window_keys_if_empty(self) -> None:
+        """Auto-read ETS2/ATS controls.sii window keys if none are bound yet so window muffling works out of the box."""
+        dsp = self.plugin_config.setdefault("dsp", {})
+        if dsp.get("window_left_open_key") or dsp.get("window_left_close_key") or dsp.get("window_toggle_key"):
+            return
+        try:
+            found = detect_window_keys_from_profiles(self.active_game)
+            if found:
+                dsp.update(found)
+                self.save_plugin_config_now()
+        except Exception as exc:
+            logger.debug("Auto-detect window keys skipped: %s", exc)
+
     def reload_active_game_state(self) -> None:
         plugin_dir = self.get_active_plugin_data_dir()
         self.plugin_config = load_plugin_config(plugin_dir)
+        self._auto_fill_window_keys_if_empty()
         self.runtime_status = read_runtime_status(plugin_dir)
         self.refresh_audio_devices()
         self.refresh_top_controls()
@@ -645,6 +661,8 @@ class TSSoundStudioApp(_BaseWindow):
         self._running_game = None
         self.runtime_status = {}
         self.refresh_sidebar_status()
+        if "tuning" in self._tabs:
+            self._tabs["tuning"].update_live_acoustics({})
         # Ensure config_local.cfg matches current banks & Mute state after ETS2/ATS finishes flushing its profile
         self.after(1500, lambda: self.sync_stock_sounds_with_banks(apply_to_disk=True))
 
@@ -665,6 +683,8 @@ class TSSoundStudioApp(_BaseWindow):
                     self.refresh_top_controls()
                 if rt.get("output_devices") and rt.get("output_devices") != prev_devs:
                     self.refresh_audio_devices()
+                if "tuning" in self._tabs:
+                    self._tabs["tuning"].update_live_acoustics(rt)
         self.refresh_sidebar_status()
 
     # ------------------------------------------------------------------ Admin Menu & Remote Refresh

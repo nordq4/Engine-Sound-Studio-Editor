@@ -23,6 +23,7 @@ public:
     FMOD_RESULT start() const;
     FMOD_RESULT stop(FMOD_STUDIO_STOP_MODE mode) const;
     FMOD_RESULT set_volume(float value) const;
+    FMOD_RESULT set_3d_attributes(float x, float y, float z) const;
     FMOD_RESULT get_playback_state(FMOD_STUDIO_PLAYBACK_STATE* state) const;
     bool is_valid() const { return event_instance_ != nullptr; }
 };

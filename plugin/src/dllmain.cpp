@@ -94,20 +94,27 @@ namespace
 
         const auto& dsp = g_fmod->config->dsp;
 
-        // 1. MP-safe Camera View Tracking:
-        //    Key '1' = Interior Cabin (warm muffled sound unless window is open)
-        //    Keys '2'..'8' & '0' = Chase / Top / Roof / Lean-Out / Bumper / Wheel / Cinematic / Free (full loud exterior)
+        // 1. MP-safe Camera View Tracking (supports top-row 0..9 AND Numpad 0..9):
+        //    '1' = Interior Cabin (muffled unless window open)
+        //    '2' = Chase Rear, '3' = Top, '4' = Roof, '5' = Lean-Out Left,
+        //    '6' = Bumper Front, '7' = Wheel Side, '8' = Cinematic, '0' = Free, '9' = Next Camera Cycle
         if (dsp.camera_tracking && !is_modifier_held())
         {
             for (int digit = 0; digit <= 8; ++digit)
             {
-                const bool down = is_key_pressed('0' + digit);
+                const bool down = is_key_pressed('0' + digit) || is_key_pressed(VK_NUMPAD0 + digit);
                 if (down && !g_prev_cam_keys[digit])
                 {
-                    g_fmod->set_camera_outside(digit != 1);
+                    g_fmod->set_camera_mode(digit);
                 }
                 g_prev_cam_keys[digit] = down;
             }
+            const bool next_cam_down = is_key_pressed('9') || is_key_pressed(VK_NUMPAD9);
+            if (next_cam_down && !g_prev_cam_keys[9])
+            {
+                g_fmod->cycle_camera_mode();
+            }
+            g_prev_cam_keys[9] = next_cam_down;
         }
 
         // 2. Single-button Window Toggle key (instant smooth ~0.26s morph between closed cab & open window)
@@ -249,9 +256,16 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     g_last_frame_time = now;
     g_has_frame_time = true;
 
-    // 1. Window focus & hotkeys
+    // 1. Window focus, hotkeys & live head rotation (SCS heading is [0..1) CCW turns, pitch is [-0.25..+0.25] turns)
     g_fmod->set_window_focused(is_current_process_focused());
     process_hotkeys_and_windows(dt);
+
+    float h_turns = g_telemetry.head_offset.orientation.heading;
+    if (h_turns > 0.5f) h_turns -= 1.0f;
+    else if (h_turns < -0.5f) h_turns += 1.0f;
+    const float yaw_rad = h_turns * 6.2831853f;
+    const float pitch_rad = std::clamp(g_telemetry.head_offset.orientation.pitch, -0.25f, 0.25f) * 6.2831853f;
+    g_fmod->set_head_rotation(yaw_rad, pitch_rad);
 
     // 2. Engine, Exhaust & Turbo (strictly from official SCS Telemetry channels)
     const bool engine_running = g_telemetry.engine_enabled || (g_telemetry.rpm > 50.0f);

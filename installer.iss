@@ -1,6 +1,6 @@
 ; Inno Setup script for TS-Sound-Studio Windows Installer
 #define MyAppName "TS-Sound-Studio"
-#define MyAppVersion "2.3.0"
+#define MyAppVersion "2.3.1"
 #define MyAppPublisher "nordq4 (fork of ts-fmod-plugin by dariowouters)"
 #define MyAppURL "https://github.com/nordq4/TS-Sound-Studio"
 #define MyAppExeName "TS-Sound-Studio.exe"

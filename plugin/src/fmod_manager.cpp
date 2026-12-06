@@ -294,26 +294,26 @@ void fmod_manager::setup_dsp_chain()
         dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_MIDGAIN, 0.0f);
         dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_HIGHGAIN, 0.0f);
         dsp_three_eq_->setBypass(true);
-        master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_three_eq_);
+        master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_three_eq_);
     }
 
-    // 2. Single-Path Studio Cabin Muffling Filter (Butterworth 12dB/oct Low-Pass + gentle warm shelf)
-    // Attached to bus:/outside once master.bank is loaded (or falls back to Master ChannelGroup).
+    // 2. Single-Path Studio Cabin Muffling Filter (Butterworth 24dB/oct Low-Pass + warm cabin insulation)
+    // Attached at DSP_HEAD on bus:/outside/exterior once master.bank is loaded (fallback: bus:/outside -> Master).
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_MULTIBAND_EQ, &dsp_cabin_muffle_) == FMOD_OK && dsp_cabin_muffle_ != nullptr)
     {
-        // Band A: Maximally flat Butterworth 12dB/oct low-pass (Q=0.707 = ZERO resonant tin-can peak!)
-        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 1400.0f);
+        // Band A: Maximally flat Butterworth 24dB/oct low-pass (Q=0.707 = ZERO resonant tin-can peak, authentic cab glass!)
+        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_24DB);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 750.0f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, 0.0f);
 
-        // Band B: Gentle high-shelf glass damping above 2800 Hz when cabin is closed
+        // Band B: High-shelf exterior hiss/clatter damping above 1400 Hz when cabin is closed
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_HIGHSHELF);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 2800.0f);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 1400.0f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 0.707f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, 0.0f);
 
-        // Band C: Warm low-shelf body retention inside closed cab (110 Hz, Q=0.707)
+        // Band C: Warm low-shelf diesel body retention inside closed cab (110 Hz, Q=0.707)
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWSHELF);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, 110.0f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_Q, 0.707f);
@@ -326,21 +326,38 @@ void fmod_manager::setup_dsp_chain()
         dsp_cabin_muffle_->setBypass(true);
     }
 
-    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (Master Bass EQ + Single-Path Cabin Muffle) created");
+    // 3. Subtle Directional Stereo Pan DSP (for open left/right window direction, head turn & lean-out camera)
+    if (core_system_->createDSPByType(FMOD_DSP_TYPE_PAN, &dsp_pan_) == FMOD_OK && dsp_pan_ != nullptr)
+    {
+        dsp_pan_->setParameterInt(FMOD_DSP_PAN_MODE, FMOD_DSP_PAN_MODE_STEREO);
+        dsp_pan_->setParameterFloat(FMOD_DSP_PAN_2D_STEREO_POSITION, 0.0f);
+        dsp_pan_->setBypass(true);
+    }
+
+    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (Master Bass EQ + 24dB Cabin Muffle + Stereo Pan) created");
 }
 
 void fmod_manager::attach_cabin_muffle_dsp()
 {
     if (dsp_cabin_muffle_ == nullptr) return;
 
-    // Prefer bus:/outside so ONLY exterior sounds (engine/exhaust/turbo) are muffled in cabin,
-    // leaving interior switches, blinkers, warnings and navigation 100% crisp!
+    // Prefer bus:/outside/exterior (direct parent of truck_engine/exhaust/turbo/effects) so ONLY exterior sounds
+    // are muffled & panned BEFORE any master.bank sends, leaving interior switches/blinkers/UI 100% crisp!
     FMOD::ChannelGroup* desired_group = nullptr;
-    if (auto* outside_bus = get_bus("outside"))
+    const char* target_label = "Master ChannelGroup (fallback)";
+    for (const char* candidate : {"outside/exterior", "outside"})
     {
-        outside_bus->lockChannelGroup();
-        if (system_ != nullptr) system_->flushCommands();
-        outside_bus->getChannelGroup(&desired_group);
+        if (auto* bus = get_bus(candidate))
+        {
+            bus->lockChannelGroup();
+            if (system_ != nullptr) system_->flushCommands();
+            bus->getChannelGroup(&desired_group);
+            if (desired_group != nullptr)
+            {
+                target_label = candidate;
+                break;
+            }
+        }
     }
     if (desired_group == nullptr)
     {
@@ -351,21 +368,34 @@ void fmod_manager::attach_cabin_muffle_dsp()
     if (muffle_target_group_ != nullptr)
     {
         muffle_target_group_->removeDSP(dsp_cabin_muffle_);
+        if (dsp_pan_ != nullptr) muffle_target_group_->removeDSP(dsp_pan_);
     }
 
     muffle_target_group_ = desired_group;
-    muffle_target_group_->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp_cabin_muffle_);
+    // Attach at DSP_HEAD (output end of bus) so ALL mixed truck sub-buses pass through our muffle + pan DSPs!
+    muffle_target_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_cabin_muffle_);
+    if (dsp_pan_ != nullptr)
+    {
+        muffle_target_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_pan_);
+    }
 
-    const bool on_outside = (muffle_target_group_ != master_channel_group_);
-    scs_log_(SCS_LOG_TYPE_message,
-             on_outside
-                 ? "[TS-Sound-Studio] Attached Single-Path Cabin Muffle DSP directly to bus:/outside (interior stays crisp)"
-                 : "[TS-Sound-Studio] Attached Single-Path Cabin Muffle DSP to Master ChannelGroup (fallback)");
+    std::string msg = std::string("[TS-Sound-Studio] Attached 24dB Cabin Muffle & Pan DSP to bus:/") + target_label + " (DSP_HEAD)";
+    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
     update_dsp_parameters();
 }
 
 void fmod_manager::release_dsp_chain()
 {
+    if (dsp_pan_ != nullptr)
+    {
+        if (muffle_target_group_ != nullptr)
+        {
+            muffle_target_group_->removeDSP(dsp_pan_);
+        }
+        dsp_pan_->release();
+        dsp_pan_ = nullptr;
+    }
+
     if (dsp_cabin_muffle_ != nullptr)
     {
         if (muffle_target_group_ != nullptr)
@@ -391,12 +421,6 @@ void fmod_manager::release_dsp_chain()
 
 void fmod_manager::sanitize_master_bank_dsps(const bool lock_buses)
 {
-    // SCS ETS2/ATS master.bank contains built-in SFXReverb on [Grp cabin] and 3-EQ filters on
-    // [Rtn window_out / window_left / window_right] whose parameters are dynamically configured by the
-    // game engine from interior_sound_config.sii since 1.43. In a standalone FMOD Studio instance those
-    // DSPs run at raw uninitialized defaults, producing a harsh metallic "tin can" box reverb even when
-    // windows are closed. Bypassing ONLY master.bank's bus-level reverb/EQ DSPs keeps all mod event DSPs
-    // intact while eliminating the tin-can coloration completely.
     if (master_bank_ == nullptr || system_ == nullptr) return;
 
     int bus_count = 0;
@@ -432,8 +456,8 @@ void fmod_manager::sanitize_master_bank_dsps(const bool lock_buses)
         {
             FMOD::DSP* dsp = nullptr;
             if (cg->getDSP(d, &dsp) != FMOD_OK || dsp == nullptr) continue;
-            // Never touch our own software EQ or Cabin Muffle DSP chain
-            if (dsp == dsp_three_eq_ || dsp == dsp_cabin_muffle_) continue;
+            // Never touch our own software EQ, Cabin Muffle, or Pan DSPs
+            if (dsp == dsp_three_eq_ || dsp == dsp_cabin_muffle_ || dsp == dsp_pan_) continue;
 
             FMOD_DSP_TYPE type = FMOD_DSP_TYPE_UNKNOWN;
             if (dsp->getType(&type) != FMOD_OK) continue;
@@ -472,6 +496,71 @@ void fmod_manager::sanitize_master_bank_dsps(const bool lock_buses)
     }
 }
 
+void fmod_manager::apply_3d_source_positions()
+{
+    // Place truck sound sources around the driver (close enough to stay inside minDistance,
+    // so volume stays full while head/camera rotation produces crisp directional stereo perspective!)
+    auto pos_slot = [&](const std::string& slot, float x, float y, float z) {
+        if (auto* ev = get_slot_event(slot))
+        {
+            ev->set_3d_attributes(x, y, z);
+        }
+    };
+    pos_slot("engine", 0.0f, -0.35f, 1.35f);
+    pos_slot("start_bad", 0.0f, -0.35f, 1.35f);
+    pos_slot("turbo", 0.35f, -0.25f, 1.25f);
+    pos_slot("exhaust", -0.70f, -0.20f, -1.35f);
+    pos_slot("air_brake", 0.0f, -0.40f, 0.90f);
+    pos_slot("park_brake", 0.15f, -0.20f, 0.60f);
+    pos_slot("horn", 0.0f, 0.90f, 0.40f);
+    pos_slot("air_horn", 0.0f, 0.95f, 0.30f);
+    update_3d_listener();
+}
+
+void fmod_manager::update_3d_listener()
+{
+    if (system_ == nullptr) return;
+
+    FMOD_3D_ATTRIBUTES listener{};
+    listener.velocity = {0.0f, 0.0f, 0.0f};
+
+    // Position listener slightly according to active camera perspective
+    if (camera_mode_ == 2) // Chase rear (behind exhaust)
+    {
+        listener.position = {0.0f, 0.35f, -2.2f};
+    }
+    else if (camera_mode_ == 6) // Front bumper (right in front of engine & turbo)
+    {
+        listener.position = {0.0f, -0.25f, 2.0f};
+    }
+    else if (camera_mode_ == 5) // Lean out driver's left window
+    {
+        listener.position = {-0.85f, 0.0f, 0.15f};
+    }
+    else if (camera_mode_ == 4) // Roof
+    {
+        listener.position = {0.0f, 1.15f, 0.10f};
+    }
+    else if (camera_mode_ == 7) // Side wheel
+    {
+        listener.position = {-1.10f, -0.55f, 0.70f};
+    }
+    else
+    {
+        listener.position = {0.0f, 0.0f, 0.0f};
+    }
+
+    // Rotate forward/up by live SCS head_offset orientation (SCS heading is CCW from top: +yaw = look left = -X in FMOD)
+    const float cy = std::cos(head_yaw_rad_);
+    const float sy = std::sin(head_yaw_rad_);
+    const float cp = std::cos(head_pitch_rad_);
+    const float sp = std::sin(head_pitch_rad_);
+
+    listener.forward = {-sy * cp, sp, cy * cp};
+    listener.up = {sy * sp, cp, -cy * sp};
+    system_->setListenerAttributes(0, &listener);
+}
+
 void fmod_manager::update_dsp_parameters()
 {
     if (config == nullptr) return;
@@ -496,31 +585,58 @@ void fmod_manager::update_dsp_parameters()
         }
     }
 
-    // 2. Single-Path Smooth Cabin Muffling Filter (pure Butterworth 12dB low-pass sweep — ZERO tin-can resonance!)
+    // 2. Single-Path 24dB Butterworth Cabin Muffling & Distance Air Filter (respects exact closed/open Hz directly!)
     if (dsp_cabin_muffle_ != nullptr)
     {
-        const float f_closed = std::clamp(d.cabin_muffle_hz, 350.0f, 6000.0f);
-        const float f_open = std::clamp(d.open_window_hz, f_closed, 20000.0f);
+        const float f_closed = std::clamp(d.cabin_muffle_hz, 200.0f, 6000.0f);
+        float f_open = std::clamp(d.open_window_hz, f_closed, 20000.0f);
         const float strength = std::clamp(d.muffle_strength, 0.0f, 1.0f);
 
-        // Effective closed-cabin cutoff scaled smoothly by muffle_strength (0% = no muffle, 100% = full f_closed)
-        const float f_closed_eff = std::clamp(f_open * std::pow(f_closed / f_open, strength), f_closed, f_open);
-        // Perceptually linear logarithmic sweep from f_closed_eff (closed cab) -> f_open (open window / exterior cam)
-        const float cutoff_hz = std::clamp(f_closed_eff * std::pow(f_open / f_closed_eff, openness), f_closed, f_open);
+        // Subtle natural high-frequency air absorption for elevated/distant exterior cameras (#3 Top, #8 Cinematic, #0 Free)
+        float dist_high_damp_db = 0.0f;
+        if (camera_outside_)
+        {
+            if (camera_mode_ == 3) // Top-down elevated view
+            {
+                f_open = std::min(f_open, 10500.0f);
+                dist_high_damp_db = -2.5f;
+            }
+            else if (camera_mode_ == 8 || camera_mode_ == 0) // Cinematic / Free distance view
+            {
+                f_open = std::min(f_open, 12500.0f);
+                dist_high_damp_db = -1.5f;
+            }
+        }
+
+        // Directly honor user's chosen closed Hz when cabin is closed; sweep logarithmically to f_open when open/outside!
+        const float cutoff_hz = std::clamp(f_closed * std::pow(f_open / f_closed, openness), f_closed, f_open);
+        current_cutoff_hz_ = cutoff_hz;
 
         const float eff_muffle = muffle * strength;
-        const bool is_transparent = (cutoff_hz >= 17900.0f && eff_muffle < 0.01f);
-        const bool active = d.enabled && !is_transparent;
+        const bool is_transparent = (cutoff_hz >= 17500.0f && eff_muffle < 0.01f && dist_high_damp_db > -0.1f);
+        const bool active = (d.enabled || d.camera_tracking) && (strength > 0.01f || dist_high_damp_db < -0.1f) && !is_transparent;
 
         dsp_cabin_muffle_->setBypass(!active);
         if (active)
         {
-            const float high_damp_db = -5.0f * eff_muffle;
-            const float warm_low_db = 2.0f * eff_muffle;
+            const float high_damp_db = -12.0f * eff_muffle + dist_high_damp_db * openness;
+            const float warm_low_db = 2.5f * eff_muffle;
 
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, cutoff_hz);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, high_damp_db);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, warm_low_db);
+        }
+    }
+
+    // 3. Subtle Directional Stereo Pan (open left/right window + head turn + lean-out camera #5)
+    if (dsp_pan_ != nullptr)
+    {
+        const bool pan_active = (d.enabled || d.camera_tracking) && (std::fabs(smooth_pan_) > 0.01f);
+        dsp_pan_->setBypass(!pan_active);
+        if (pan_active)
+        {
+            // FMOD_DSP_PAN_2D_STEREO_POSITION takes [-100.0 .. +100.0]
+            dsp_pan_->setParameterFloat(FMOD_DSP_PAN_2D_STEREO_POSITION, std::clamp(smooth_pan_ * 100.0f, -45.0f, 45.0f));
         }
     }
 }
@@ -543,8 +659,8 @@ void fmod_manager::update_acoustics(const float dt)
         target_openness = std::clamp(current_window_open_, 0.0f, 1.0f);
     }
 
-    // Smooth single-path transition (~0.26s full 0->1 or 1->0 morph — no clicks, no dual-layer overlap)
-    constexpr float morph_rate = 3.8f;
+    // Smooth single-path transition (~0.25s full 0->1 or 1->0 morph — no clicks, no dual-layer overlap)
+    constexpr float morph_rate = 4.0f;
     const float open_step = std::clamp(dt, 0.001f, 0.1f) * morph_rate;
     const float prev_open = smooth_openness_;
     if (smooth_openness_ < target_openness)
@@ -569,8 +685,36 @@ void fmod_manager::update_acoustics(const float dt)
         smooth_interior_gain_ = std::max(target_int, smooth_interior_gain_ - int_step);
     }
 
+    // Target directional stereo pan:
+    // - Lean-out left window camera (#5) -> slight left bias
+    // - Open left vs right window inside cabin -> shifts gently toward open window side
+    // - Turning head left/right inside cabin -> engine shifts smoothly to opposite ear
+    float target_pan = 0.0f;
+    if (camera_mode_ == 5)
+    {
+        target_pan = -0.22f;
+    }
+    else if (!camera_outside_)
+    {
+        const float win_diff = (wnd_right_ - wnd_left_) * 0.24f;
+        const float head_pan = std::clamp(std::sin(head_yaw_rad_) * 0.22f, -0.25f, 0.25f);
+        target_pan = std::clamp(win_diff + head_pan, -0.35f, 0.35f);
+    }
+
+    const float pan_step = std::clamp(dt, 0.001f, 0.1f) * 5.0f;
+    const float prev_pan = smooth_pan_;
+    if (smooth_pan_ < target_pan)
+    {
+        smooth_pan_ = std::min(target_pan, smooth_pan_ + pan_step);
+    }
+    else if (smooth_pan_ > target_pan)
+    {
+        smooth_pan_ = std::max(target_pan, smooth_pan_ - pan_step);
+    }
+
     if (!common::cmpf(prev_open, smooth_openness_, 0.0005f) ||
-        !common::cmpf(prev_int, smooth_interior_gain_, 0.0005f))
+        !common::cmpf(prev_int, smooth_interior_gain_, 0.0005f) ||
+        !common::cmpf(prev_pan, smooth_pan_, 0.002f))
     {
         update_dsp_parameters();
         apply_category_volumes();
@@ -974,6 +1118,7 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
 
     register_standard_scs_buses();
     attach_cabin_muffle_dsp();
+    apply_3d_source_positions();
 
     // Force single clean direct exterior bus path in master.bank (cabin_out=1.0, window returns muted).
     // This completely prevents master.bank from layering parallel window return buses on top of each other
@@ -1021,11 +1166,90 @@ void fmod_manager::apply_category_volumes()
     if (config == nullptr) return;
     const auto& v = config->volumes;
 
+    // Single-path exterior volume morph: quieter inside closed cabin (v.environment),
+    // smoothly opening to full loud 1.0 when window opens or camera switches outside!
+    // When both cabin acoustics DSP and camera tracking are OFF, leave full raw exterior volume (1.0).
+    const bool acoustics_active = (config->dsp.enabled || config->dsp.camera_tracking);
+    const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
+    const float strength = std::clamp(config->dsp.muffle_strength, 0.0f, 1.0f);
+    const float closed_gain = 1.0f - (1.0f - v.environment) * (config->dsp.enabled ? strength : 1.0f);
+
+    // Per-camera acoustic perspective multipliers (100% pure SCS SDK, MP-safe):
+    // Makes Chase Rear, Front Bumper, Roof, Top, Lean-Out Left, Side Wheel & Cinematic sound genuinely distinct!
+    float cam_ext_mult = 1.0f;
+    float cam_eng_mult = 1.0f;
+    float cam_exh_mult = 1.0f;
+    float cam_trb_mult = 1.0f;
+    float cam_fx_mult = 1.0f;
+
+    if (acoustics_active && camera_outside_)
+    {
+        switch (camera_mode_)
+        {
+            case 2: // Chase (Rear — closer to exhaust stack/pipe)
+                cam_ext_mult = 1.00f;
+                cam_eng_mult = 0.90f;
+                cam_exh_mult = 1.24f;
+                cam_trb_mult = 0.94f;
+                cam_fx_mult = 1.00f;
+                break;
+            case 3: // Top-Down (Elevated / distant)
+                cam_ext_mult = 0.78f;
+                cam_eng_mult = 0.92f;
+                cam_exh_mult = 0.96f;
+                cam_trb_mult = 0.85f;
+                cam_fx_mult = 0.85f;
+                break;
+            case 4: // Roof (Above cab, clear turbo intake & stack)
+                cam_ext_mult = 0.95f;
+                cam_eng_mult = 0.96f;
+                cam_exh_mult = 1.06f;
+                cam_trb_mult = 1.10f;
+                cam_fx_mult = 1.00f;
+                break;
+            case 5: // Lean-Out Left Window (Right outside driver door)
+                cam_ext_mult = 1.08f;
+                cam_eng_mult = 1.04f;
+                cam_exh_mult = 1.15f;
+                cam_trb_mult = 1.06f;
+                cam_fx_mult = 1.05f;
+                break;
+            case 6: // Front Bumper (Directly in front of grille & turbocharger, far from tailpipe)
+                cam_ext_mult = 1.05f;
+                cam_eng_mult = 1.22f;
+                cam_exh_mult = 0.72f;
+                cam_trb_mult = 1.26f;
+                cam_fx_mult = 0.95f;
+                break;
+            case 7: // Side / Wheel (Beside engine block, wheels & chassis exhaust)
+                cam_ext_mult = 1.10f;
+                cam_eng_mult = 1.12f;
+                cam_exh_mult = 1.14f;
+                cam_trb_mult = 1.08f;
+                cam_fx_mult = 1.12f;
+                break;
+            case 8: // Cinematic
+            case 0: // Free camera
+            default:
+                cam_ext_mult = 0.88f;
+                cam_eng_mult = 0.95f;
+                cam_exh_mult = 1.06f;
+                cam_trb_mult = 0.92f;
+                cam_fx_mult = 0.90f;
+                break;
+        }
+    }
+
+    const float eng_vol = v.engine * cam_eng_mult;
+    const float exh_vol = v.exhaust * cam_exh_mult;
+    const float trb_vol = v.turbo * cam_trb_mult;
+    const float fx_vol = v.brakes * cam_fx_mult;
+
     // Apply volumes to dedicated Studio buses; only scale event instances when no dedicated bus exists
-    const bool has_eng_bus = (set_bus_volume("outside/exterior/truck_engine", v.engine) == FMOD_OK);
-    const bool has_exh_bus = (set_bus_volume("outside/exterior/truck_exhaust", v.exhaust) == FMOD_OK);
-    const bool has_trb_bus = (set_bus_volume("outside/exterior/truck_turbo", v.turbo) == FMOD_OK);
-    const bool has_fx_bus = (set_bus_volume("outside/exterior/truck_effects", v.brakes) == FMOD_OK);
+    const bool has_eng_bus = (set_bus_volume("outside/exterior/truck_engine", eng_vol) == FMOD_OK);
+    const bool has_exh_bus = (set_bus_volume("outside/exterior/truck_exhaust", exh_vol) == FMOD_OK);
+    const bool has_trb_bus = (set_bus_volume("outside/exterior/truck_turbo", trb_vol) == FMOD_OK);
+    const bool has_fx_bus = (set_bus_volume("outside/exterior/truck_effects", fx_vol) == FMOD_OK);
     set_bus_volume("outside/exterior/truck_noise", v.environment);
 
     const float int_vol_scaled = v.interior * smooth_interior_gain_;
@@ -1033,16 +1257,19 @@ void fmod_manager::apply_category_volumes()
     set_bus_volume("game/navigation", v.navigation);
     const bool has_ui_bus = (set_bus_volume("game/ui", v.warnings) == FMOD_OK);
 
-    // Single-path exterior volume morph: quieter inside closed cabin (v.environment),
-    // smoothly opening to full loud 1.0 when window opens or camera switches outside (chase/exterior)!
-    // When both cabin acoustics DSP and camera tracking are OFF, leave full raw exterior volume (1.0).
-    const bool acoustics_active = (config->dsp.enabled || config->dsp.camera_tracking);
-    const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
-    const float strength = std::clamp(config->dsp.muffle_strength, 0.0f, 1.0f);
-    const float closed_gain = 1.0f - (1.0f - v.environment) * (config->dsp.enabled ? strength : 1.0f);
-    const float ext_gain = acoustics_active ? (closed_gain + (1.0f - closed_gain) * openness) : 1.0f;
-    set_bus_volume("outside", ext_gain);
-    set_bus_volume("exterior", ext_gain);
+    const float ext_gain = acoustics_active
+                               ? ((closed_gain + (1.0f - closed_gain) * openness) * cam_ext_mult)
+                               : 1.0f;
+
+    // Apply exterior gain to outside/exterior (parent of truck_*) and keep bus:/outside at 1.0 to avoid double scaling
+    if (set_bus_volume("outside/exterior", ext_gain) == FMOD_OK)
+    {
+        set_bus_volume("outside", 1.0f);
+    }
+    else
+    {
+        set_bus_volume("outside", ext_gain);
+    }
 
     auto set_slot_vol = [&](const std::string& slot, float gain) {
         if (auto* ev = get_slot_event(slot))
@@ -1052,15 +1279,15 @@ void fmod_manager::apply_category_volumes()
     };
 
     // Keep event instance gain at 1.0 when its Studio bus already handles volume (prevents double attenuation!)
-    set_slot_vol("engine", has_eng_bus ? 1.0f : v.engine * ext_gain);
-    set_slot_vol("start_bad", has_eng_bus ? 1.0f : v.engine * ext_gain);
-    set_slot_vol("exhaust", has_exh_bus ? 1.0f : v.exhaust * ext_gain);
-    set_slot_vol("turbo", has_trb_bus ? 1.0f : v.turbo * ext_gain);
+    set_slot_vol("engine", has_eng_bus ? 1.0f : eng_vol * ext_gain);
+    set_slot_vol("start_bad", has_eng_bus ? 1.0f : eng_vol * ext_gain);
+    set_slot_vol("exhaust", has_exh_bus ? 1.0f : exh_vol * ext_gain);
+    set_slot_vol("turbo", has_trb_bus ? 1.0f : trb_vol * ext_gain);
 
-    set_slot_vol("air_brake", has_fx_bus ? 1.0f : v.brakes);
-    set_slot_vol("park_brake", has_fx_bus ? 1.0f : v.brakes);
-    set_slot_vol("park_brake_off", has_fx_bus ? 1.0f : v.brakes);
-    set_slot_vol("stick_retarder", has_fx_bus ? 1.0f : v.brakes);
+    set_slot_vol("air_brake", has_fx_bus ? 1.0f : fx_vol);
+    set_slot_vol("park_brake", has_fx_bus ? 1.0f : fx_vol);
+    set_slot_vol("park_brake_off", has_fx_bus ? 1.0f : fx_vol);
+    set_slot_vol("stick_retarder", has_fx_bus ? 1.0f : fx_vol);
 
     const float int_ev_vol = has_int_bus ? 1.0f : int_vol_scaled;
     set_slot_vol("blinker_on", int_ev_vol);
@@ -1172,13 +1399,53 @@ void fmod_manager::set_dimmed(const bool dimmed)
 
 void fmod_manager::set_camera_outside(const bool outside)
 {
-    if (camera_outside_ != outside)
+    set_camera_mode(outside ? 2 : 1);
+}
+
+void fmod_manager::set_camera_mode(const int mode)
+{
+    const int clamped = (mode >= 0 && mode <= 8) ? mode : 1;
+    const bool outside = (clamped != 1);
+    if (camera_mode_ == clamped && camera_outside_ == outside) return;
+
+    camera_mode_ = clamped;
+    camera_outside_ = outside;
+
+    static const char* kCamNames[9] = {
+        "Free (#0)",
+        "Cabin (#1)",
+        "Chase Rear (#2)",
+        "Top (#3)",
+        "Roof (#4)",
+        "Lean-Out Left (#5)",
+        "Bumper Front (#6)",
+        "Wheel Side (#7)",
+        "Cinematic (#8)"
+    };
+    std::string msg = std::string("[TS-Sound-Studio] Camera perspective: ") + kCamNames[clamped];
+    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+
+    update_3d_listener();
+    update_dsp_parameters();
+    apply_category_volumes();
+    status_dirty_ = true;
+}
+
+void fmod_manager::cycle_camera_mode()
+{
+    // Mirrors ETS2/ATS key '9' (Next Camera): cycles 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 1
+    const int next_mode = (camera_mode_ >= 1 && camera_mode_ < 8) ? (camera_mode_ + 1) : 1;
+    set_camera_mode(next_mode);
+}
+
+void fmod_manager::set_head_rotation(const float yaw_rad, const float pitch_rad)
+{
+    if (!common::cmpf(head_yaw_rad_, yaw_rad, 0.005f) ||
+        !common::cmpf(head_pitch_rad_, pitch_rad, 0.005f))
     {
-        camera_outside_ = outside;
-        std::string msg = std::string("[TS-Sound-Studio] Camera acoustics: ") +
-                          (camera_outside_ ? "Exterior (full loud)" : "Cabin (muffled unless window open)");
-        scs_log_(SCS_LOG_TYPE_message, msg.c_str());
-        status_dirty_ = true;
+        head_yaw_rad_ = yaw_rad;
+        head_pitch_rad_ = pitch_rad;
+        update_3d_listener();
     }
 }
 
@@ -1216,6 +1483,8 @@ void fmod_manager::on_truck_changed(const std::string& truck_id,
     current_truck_brand_id_ = brand_id;
     current_truck_brand_ = brand;
     current_truck_name_ = name;
+    camera_mode_ = 1;
+    camera_outside_ = false;
     status_dirty_ = true;
 
     if (!identity_changed) return;
@@ -1437,6 +1706,8 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["paused"] = game_paused_;
     j["window_focused"] = window_focused_;
     j["camera_outside"] = camera_outside_;
+    j["camera_mode"] = camera_mode_;
+    j["muffle_cutoff_hz"] = current_cutoff_hz_;
     j["wnd_left"] = wnd_left_;
     j["wnd_right"] = wnd_right_;
     j["smooth_openness"] = smooth_openness_;

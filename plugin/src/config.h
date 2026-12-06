@@ -17,16 +17,16 @@ struct volume_settings_t
     float interior = 0.80f;
     float warnings = 0.80f;
     float navigation = 0.80f;
-    float environment = 0.58f;
+    float environment = 0.45f;
 };
 
 struct dsp_settings_t
 {
     bool enabled = false;
     bool camera_tracking = false;
-    float cabin_muffle_hz = 1400.0f;
+    float cabin_muffle_hz = 750.0f;
     float open_window_hz = 18000.0f;
-    float muffle_strength = 0.70f;
+    float muffle_strength = 0.80f;
     float bass_gain_db = 0.0f;
     float low_crossover_hz = 180.0f;
     float window_bass_comp_db = 3.5f;

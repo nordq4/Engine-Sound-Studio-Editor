@@ -26,11 +26,12 @@ class fmod_manager
     std::vector<FMOD::Studio::Bank*> loaded_mod_banks_;
     std::vector<std::string> loaded_bank_names_;
 
-    // Software DSP chain: Master Bass EQ + Dedicated Exterior Bus Cabin Muffling Filter
+    // Software DSP chain: Master Bass EQ + Dedicated Exterior Bus Cabin Muffling & Stereo Pan
     FMOD::ChannelGroup* master_channel_group_ = nullptr;
     FMOD::ChannelGroup* muffle_target_group_ = nullptr;
     FMOD::DSP* dsp_three_eq_ = nullptr;
     FMOD::DSP* dsp_cabin_muffle_ = nullptr;
+    FMOD::DSP* dsp_pan_ = nullptr;
 
     scs_log_t scs_log_ = nullptr;
     std::filesystem::path plugin_files_dir_;
@@ -51,10 +52,15 @@ class fmod_manager
     bool runtime_muted_ = false;
     bool runtime_dimmed_ = false;
     bool camera_outside_ = false;
+    int camera_mode_ = 1; // 1=Cabin, 2=Chase, 3=Top, 4=Roof, 5=LeanOut, 6=Bumper, 7=Wheel, 8=Cine, 0=Free
+    float head_yaw_rad_ = 0.0f;
+    float head_pitch_rad_ = 0.0f;
     float focus_fade_gain_ = 1.0f;
     float current_window_open_ = 0.0f;
     float smooth_openness_ = 0.0f;
     float smooth_interior_gain_ = 1.0f;
+    float smooth_pan_ = 0.0f;
+    float current_cutoff_hz_ = 18000.0f;
     float wnd_left_ = 0.0f;
     float wnd_right_ = 0.0f;
     bool engine_running_active_ = false;
@@ -85,6 +91,8 @@ class fmod_manager
     void attach_cabin_muffle_dsp();
     void release_dsp_chain();
     void sanitize_master_bank_dsps(bool lock_buses = false);
+    void apply_3d_source_positions();
+    void update_3d_listener();
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
@@ -122,9 +130,13 @@ public:
     bool is_dimmed() const { return runtime_dimmed_; }
     bool is_game_paused() const { return game_paused_; }
 
-    // Camera & window state for single-path smooth cabin acoustics
+    // Camera, head rotation & window state for single-path smooth cabin acoustics & 3D perspective
     void set_camera_outside(bool outside);
+    void set_camera_mode(int mode);
+    void cycle_camera_mode();
     bool is_camera_outside() const { return camera_outside_; }
+    int get_camera_mode() const { return camera_mode_; }
+    void set_head_rotation(float yaw_rad, float pitch_rad);
     void set_window_positions(float left, float right);
     void toggle_windows_open();
     float get_window_left() const { return wnd_left_; }

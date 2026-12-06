@@ -82,6 +82,17 @@ FMOD_RESULT fmod_event::set_volume(const float value) const
     return event_instance_->setVolume(value);
 }
 
+FMOD_RESULT fmod_event::set_3d_attributes(const float x, const float y, const float z) const
+{
+    if (event_instance_ == nullptr) return FMOD_ERR_NOTREADY;
+    FMOD_3D_ATTRIBUTES attrs{};
+    attrs.position = {x, y, z};
+    attrs.velocity = {0.0f, 0.0f, 0.0f};
+    attrs.forward = {0.0f, 0.0f, 1.0f};
+    attrs.up = {0.0f, 1.0f, 0.0f};
+    return event_instance_->set3DAttributes(&attrs);
+}
+
 FMOD_RESULT fmod_event::get_playback_state(FMOD_STUDIO_PLAYBACK_STATE* state) const
 {
     if (event_instance_ == nullptr) return FMOD_ERR_NOTREADY;

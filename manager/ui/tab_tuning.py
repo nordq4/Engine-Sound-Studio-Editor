@@ -235,7 +235,16 @@ class TuningTab(ctk.CTkScrollableFrame):
             text_color="#A8B8C8",
             anchor="w",
         )
-        self._win_keys_hint.pack(fill="x", padx=12, pady=(2, 8))
+        self._win_keys_hint.pack(fill="x", padx=12, pady=(2, 2))
+
+        self._lbl_live_acoustics = ctk.CTkLabel(
+            win_box,
+            text="",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=P.TEXT_MUTED,
+            anchor="w",
+        )
+        self._lbl_live_acoustics.pack(fill="x", padx=12, pady=(0, 8))
 
         # Both switches OFF by default
         self._dsp_enable_var = ctk.BooleanVar(value=False)
@@ -253,9 +262,9 @@ class TuningTab(ctk.CTkScrollableFrame):
         )
         self._sw_cam_track.pack(anchor="w", padx=14, pady=(0, 8))
 
-        # Coarse, crisp stepped sliders (5% muffle, 100 Hz closed, 500 Hz open, 0.5 dB bass!)
+        # Coarse, crisp stepped sliders (5% muffle, 50 Hz closed, 500 Hz open, 0.5 dB bass!)
         self._add_slider_row(self._c_dsp, "dsp_muffle_strength", 0.0, 1.0, "%", is_percent=True, step=0.05)
-        self._add_slider_row(self._c_dsp, "dsp_cabin_muffle_hz", 400.0, 6000.0, "Hz", is_percent=False, step_digits=0, step=100.0)
+        self._add_slider_row(self._c_dsp, "dsp_cabin_muffle_hz", 250.0, 4000.0, "Hz", is_percent=False, step_digits=0, step=50.0)
         self._add_slider_row(self._c_dsp, "dsp_open_window_hz", 3000.0, 20000.0, "Hz", is_percent=False, step_digits=0, step=500.0)
         self._add_slider_row(self._c_dsp, "dsp_bass_gain", -6.0, 12.0, "dB", is_percent=False, step_digits=1, step=0.5)
 
@@ -397,7 +406,7 @@ class TuningTab(ctk.CTkScrollableFrame):
             vlbl.configure(text=text)
 
         for vkey in ("master", "engine", "exhaust", "turbo", "brakes", "interior", "warnings", "navigation", "environment"):
-            val = float(vols.get(vkey, 0.58 if vkey == "environment" else 0.75))
+            val = float(vols.get(vkey, 0.45 if vkey == "environment" else 0.75))
             _set(f"vol_{vkey}", val, f"{int(round(val * 100))}%")
 
         dim_pct = float(cfg.get("dim_percent", 60.0))
@@ -409,9 +418,10 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._dsp_enable_var.set(bool(dsp.get("enabled", False)))
         self._cam_track_var.set(bool(dsp.get("camera_tracking", False)))
 
-        ms = float(dsp.get("muffle_strength", 0.70))
+        ms = float(dsp.get("muffle_strength", 0.80))
         _set("dsp_muffle_strength", ms, f"{int(round(ms * 100))}%")
-        cm = float(dsp.get("cabin_muffle_hz", 1400.0))
+        cm = float(dsp.get("cabin_muffle_hz", 750.0))
+        cm = max(250.0, min(4000.0, cm))
         _set("dsp_cabin_muffle_hz", cm, f"{int(round(cm))} Hz")
         ow = float(dsp.get("open_window_hz", 18000.0))
         _set("dsp_open_window_hz", ow, f"{int(round(ow))} Hz")
@@ -427,6 +437,45 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._btn_win_toggle.configure(text=str(dsp.get("window_toggle_key") or "—"))
 
         self._refresh_presets_menu()
+        self.update_live_acoustics(getattr(self.app, "runtime_status", {}))
+
+    def update_live_acoustics(self, rt: dict | None) -> None:
+        """Display live camera mode, window openness, and active Butterworth cutoff from runtime_status.json."""
+        dsp = self.app.plugin_config.get("dsp", {})
+        acoustics_on = bool(dsp.get("enabled", False)) or bool(dsp.get("camera_tracking", False))
+        if not acoustics_on:
+            self._lbl_live_acoustics.configure(
+                text="● Акустика выкл. — включите переключатели ниже для муфлинга окон и камер",
+                text_color=P.STATUS_ORANGE,
+            )
+            return
+
+        if not rt or not rt.get("connected"):
+            self._lbl_live_acoustics.configure(
+                text="● Акустика готова (ожидание игры...)",
+                text_color=P.TEXT_MUTED,
+            )
+            return
+
+        cam_mode = int(rt.get("camera_mode", 2 if rt.get("camera_outside") else 1))
+        cam_names = {
+            0: "#0 Свободная",
+            1: "#1 Кабина",
+            2: "#2 Преследование",
+            3: "#3 Сверху",
+            4: "#4 Крыша",
+            5: "#5 Выглянуть",
+            6: "#6 Бампер",
+            7: "#7 Колесо",
+            8: "#8 Кино",
+        }
+        cam_label = cam_names.get(cam_mode, f"#{cam_mode}")
+        win_pct = int(round(max(float(rt.get("wnd_left", 0.0)), float(rt.get("wnd_right", 0.0))) * 100))
+        cutoff = int(round(float(rt.get("muffle_cutoff_hz", dsp.get("cabin_muffle_hz", 750.0)))))
+        self._lbl_live_acoustics.configure(
+            text=f"● LIVE: {cam_label}  |  Окно: {win_pct}%  |  Срез: {cutoff} Hz",
+            text_color=P.STATUS_GREEN if cam_mode != 1 or win_pct > 5 else P.ACCENT_BRIGHT,
+        )
 
     def _on_value_changed(self, key: str, value: float) -> None:
         cfg = self.app.plugin_config
@@ -453,10 +502,12 @@ class TuningTab(ctk.CTkScrollableFrame):
 
     def _on_dsp_toggle(self) -> None:
         self.app.plugin_config.setdefault("dsp", {})["enabled"] = bool(self._dsp_enable_var.get())
+        self.update_live_acoustics(getattr(self.app, "runtime_status", {}))
         self._schedule_save()
 
     def _on_cam_track_toggle(self) -> None:
         self.app.plugin_config.setdefault("dsp", {})["camera_tracking"] = bool(self._cam_track_var.get())
+        self.update_live_acoustics(getattr(self.app, "runtime_status", {}))
         self._schedule_save()
 
     def _on_detect_window_keys(self) -> None:
