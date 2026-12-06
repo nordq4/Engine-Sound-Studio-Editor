@@ -291,6 +291,37 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             {"engine_group": False, "interior": True, "environment": False, "navigation": False},
         )
 
+    def test_shared_project_guids_binary_filtering_effects_vs_engine(self) -> None:
+        import uuid
+        from manager.core.guid_parser import parse_guids_text, summarize_bank_scope
+
+        eng_guid = "aaaaaaaa-1111-2222-3333-444444444444"
+        fx_guid = "bbbbbbbb-1111-2222-3333-444444444444"
+        shared_guids_txt = (
+            f"{{{eng_guid}}} event:/engine_dc13/engine\n"
+            f"{{{fx_guid}}} event:/interior/air_brake\n"
+        )
+        # Simulated RIFF FMOD binary for scania_ng_effects.bank containing ONLY fx_guid
+        fx_bank_bin = b"RIFF" + b"\x00" * 300 + uuid.UUID(fx_guid).bytes_le + b"\x00" * 64
+        # Simulated RIFF FMOD binary for scania_2016.bank containing ONLY eng_guid
+        eng_bank_bin = b"RIFF" + b"\x00" * 300 + uuid.UUID(eng_guid).bytes_le + b"\x00" * 64
+
+        fx_parsed = parse_guids_text("scania_ng_effects", shared_guids_txt, bank_binary_bytes=fx_bank_bin)
+        eng_parsed = parse_guids_text("scania_2016", shared_guids_txt, bank_binary_bytes=eng_bank_bin)
+
+        self.assertNotIn("engine", fx_parsed.categories)
+        self.assertIn("brakes", fx_parsed.categories)
+        self.assertFalse(fx_parsed.needs_guid_wizard)
+
+        self.assertIn("engine", eng_parsed.categories)
+        self.assertNotIn("brakes", eng_parsed.categories)
+        self.assertTrue(eng_parsed.needs_guid_wizard)
+
+        # Also test English localization of summarize_bank_scope
+        i18n = I18nManager(REPO_ROOT / "manager" / "assets" / "locales.json")
+        i18n.set_language("en")
+        self.assertEqual(summarize_bank_scope(fx_parsed, i18n.t), "Applies to: Air Brake")
+
 
 if __name__ == "__main__":
     unittest.main()

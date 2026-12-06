@@ -55,8 +55,11 @@ class DonateTab(ctk.CTkScrollableFrame):
 
     def render_remote_data(self) -> None:
         dd = self.app.remote_service.data.get("donate", {})
-        self._title.configure(text=f"❄  {dd.get('title', self._t('nav_donate'))}")
-        self._desc.configure(text=dd.get("description", ""))
+        use_en = self.app.i18n.language not in ("ru", "uk", "be", "kk")
+        title = (dd.get("title_en") or dd.get("title", self._t("nav_donate"))) if use_en else dd.get("title", self._t("nav_donate"))
+        desc = (dd.get("description_en") or dd.get("description", "")) if use_en else dd.get("description", "")
+        self._title.configure(text=f"❄  {title}")
+        self._desc.configure(text=desc)
 
         for w in self._platforms_box.winfo_children():
             w.destroy()

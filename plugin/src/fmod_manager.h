@@ -89,7 +89,7 @@ class fmod_manager
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
     bool load_bank_list(const std::vector<std::string>& bank_names);
-    void load_guids_for_bank(const std::string& bank_name);
+    void load_guids_for_bank(const std::string& bank_name, FMOD::Studio::Bank* bank);
     void resolve_slot_for_bank(const std::string& bank_name,
                                const std::unordered_map<std::string, std::string>& bank_events);
     static std::string normalize_event_path(const std::string& raw);

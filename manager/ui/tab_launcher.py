@@ -116,10 +116,16 @@ class LauncherTab(ctk.CTkScrollableFrame):
 
     def render_remote_data(self) -> None:
         ld = self.app.remote_service.data.get("launcher", {})
-        self._hero_title.configure(text=ld.get("title", "Официальный лаунчер"))
-        self._hero_sub.configure(text=ld.get("subtitle", ""))
-        self._hero_desc.configure(text=ld.get("description", ""))
-        self._btn_download_launcher.configure(text=f"⬇  {ld.get('download_label', 'Скачать официальный лаунчер')}")
+        use_en = self.app.i18n.language not in ("ru", "uk", "be", "kk")
+        title = (ld.get("title_en") or ld.get("title", "Official Utility")) if use_en else ld.get("title", "Официальный лаунчер")
+        sub = (ld.get("subtitle_en") or ld.get("subtitle", "")) if use_en else ld.get("subtitle", "")
+        desc = (ld.get("description_en") or ld.get("description", "")) if use_en else ld.get("description", "")
+        dl_lbl = (ld.get("download_label_en") or ld.get("download_label", "Download Latest Release")) if use_en else ld.get("download_label", "Скачать последний релиз")
+
+        self._hero_title.configure(text=title)
+        self._hero_sub.configure(text=sub)
+        self._hero_desc.configure(text=desc)
+        self._btn_download_launcher.configure(text=f"⬇  {dl_lbl}")
         self._launcher_url = ld.get("download_url", "https://github.com/nordq4/TS-Sound-Studio/releases/latest")
 
         for w in self._badges_row.winfo_children():

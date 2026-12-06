@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "fmod_manager.h"
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -735,7 +736,7 @@ void fmod_manager::unload_mod_banks()
     }
 }
 
-void fmod_manager::load_guids_for_bank(const std::string& bank_name)
+void fmod_manager::load_guids_for_bank(const std::string& bank_name, FMOD::Studio::Bank* bank)
 {
     const fs::path guids_path = plugin_files_dir_ / (bank_name + ".bank.guids");
     if (!fs::exists(guids_path))
@@ -743,6 +744,31 @@ void fmod_manager::load_guids_for_bank(const std::string& bank_name)
         std::string msg = "[TS-Sound-Studio] Missing .bank.guids file for bank '" + bank_name + "'";
         scs_log_(SCS_LOG_TYPE_warning, msg.c_str());
         return;
+    }
+
+    // Build exact set of event GUIDs physically contained inside THIS .bank file.
+    // Many FMOD mod packs export one shared GUIDs.txt for both engine.bank and effects.bank;
+    // filtering by bank->getEventList() ensures an effects bank never overwrites or conflicts with engine events!
+    std::unordered_set<std::string> bank_owned_guids;
+    if (bank != nullptr)
+    {
+        int ev_count = 0;
+        if (bank->getEventCount(&ev_count) == FMOD_OK && ev_count > 0)
+        {
+            std::vector<FMOD::Studio::EventDescription*> descs(static_cast<size_t>(ev_count), nullptr);
+            int actual = 0;
+            if (bank->getEventList(descs.data(), ev_count, &actual) == FMOD_OK)
+            {
+                for (int i = 0; i < actual; ++i)
+                {
+                    FMOD_GUID id{};
+                    if (descs[i] != nullptr && descs[i]->getID(&id) == FMOD_OK)
+                    {
+                        bank_owned_guids.emplace(reinterpret_cast<const char*>(&id), sizeof(FMOD_GUID));
+                    }
+                }
+            }
+        }
     }
 
     std::ifstream file(guids_path);
@@ -771,6 +797,16 @@ void fmod_manager::load_guids_for_bank(const std::string& bank_name)
 
         if (channel_path.rfind("event:/", 0) == 0)
         {
+            if (!bank_owned_guids.empty())
+            {
+                const FMOD_GUID parsed_guid = common::get_guid(s_guid);
+                const std::string key(reinterpret_cast<const char*>(&parsed_guid), sizeof(FMOD_GUID));
+                if (bank_owned_guids.find(key) == bank_owned_guids.end())
+                {
+                    continue;
+                }
+            }
+
             const std::string ev_name = channel_path.substr(7);
             bank_events[ev_name] = s_guid;
 
@@ -930,7 +966,7 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
 
         loaded_mod_banks_.push_back(bank);
         loaded_bank_names_.push_back(bank_name);
-        load_guids_for_bank(bank_name);
+        load_guids_for_bank(bank_name, bank);
 
         std::string msg = "[TS-Sound-Studio] Loaded bank: " + bank_name;
         scs_log_(SCS_LOG_TYPE_message, msg.c_str());

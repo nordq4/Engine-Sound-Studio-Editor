@@ -218,6 +218,7 @@ class BanksTab(ctk.CTkFrame):
         self.refresh_banks()
 
     def refresh_texts(self) -> None:
+        self._sw_pro.configure(text=self._t("pro_mode"))
         self._btn_import.configure(text=f"+ {self._t('btn_import_files')}")
         self._btn_workshop.configure(text=f"Steam: {self._t('btn_scan_workshop')}")
         self._btn_reload.configure(text=f"↻ {self._t('btn_reload_banks')}")
@@ -226,15 +227,14 @@ class BanksTab(ctk.CTkFrame):
         self._drop_hint_lbl.configure(text=self._t("drop_hint"))
 
         self._lbl_stock_title.configure(text=self._t("stock_replace_title"))
-        self._lbl_stock_desc.configure(
-            text="Автосинхронизация с включёнными банками: если все банки выключены или активен Mute — возвращаются стандартные звуки игры."
-        )
+        self._lbl_stock_desc.configure(text=self._t("stock_auto_desc"))
         self._stock_switches["engine_group"].configure(text=self._t("cat_engine_group"))
-        self._stock_switches["interior"].configure(text="Салон / Air Brake / Эффекты")
+        self._stock_switches["interior"].configure(text=self._t("cat_interior_fx"))
         self._stock_switches["environment"].configure(text=self._t("cat_environment"))
         self._stock_switches["navigation"].configure(text=self._t("cat_navigation"))
         self._btn_apply_stock.configure(text=self._t("btn_apply_replace"))
         self._btn_restore_stock.configure(text=self._t("btn_restore_stock"))
+        self._btn_pick_docs.configure(text=f"📁 {self._t('btn_pick_profiles')}")
 
         self._refresh_profile_options()
         self.refresh_banks()
@@ -298,7 +298,7 @@ class BanksTab(ctk.CTkFrame):
         if not plugin_dir:
             ctk.CTkLabel(
                 self._banks_scroll,
-                text="Укажите путь к папке ETS2 или ATS на вкладке «Настройки».",
+                text=self._t("banks_need_path"),
                 text_color=P.TEXT_MUTED,
             ).pack(pady=36)
             return
@@ -309,7 +309,7 @@ class BanksTab(ctk.CTkFrame):
         if not self._bank_entries:
             ctk.CTkLabel(
                 self._banks_scroll,
-                text=f"Звуковые банки (.bank) не загружены.\n{self._t('drop_hint')}",
+                text=f"{self._t('banks_empty')}\n{self._t('drop_hint')}",
                 text_color=P.TEXT_MUTED,
                 justify="center",
             ).pack(pady=40)
@@ -352,7 +352,7 @@ class BanksTab(ctk.CTkFrame):
         )
         sw.pack(side="left", padx=(12, 10), pady=10)
 
-        # Middle strict typography: Bank Name on top, strict classification subtitle right underneath
+        # Middle strict typography: Bank Name on top, strict localized classification subtitle right underneath
         mid = ctk.CTkFrame(card, fg_color="transparent")
         mid.pack(side="left", fill="x", expand=True, pady=7)
 
@@ -367,7 +367,7 @@ class BanksTab(ctk.CTkFrame):
             anchor="w",
         ).pack(side="left")
 
-        status_badge = "АКТИВЕН" if entry.enabled else "ВЫКЛ"
+        status_badge = self._t("status_active") if entry.enabled else self._t("status_off")
         ctk.CTkLabel(
             title_line,
             text=status_badge,
@@ -384,8 +384,8 @@ class BanksTab(ctk.CTkFrame):
                 text_color=P.CONFLICT_TEXT,
             ).pack(side="left", padx=(6, 0))
 
-        # Strict classification line directly beneath bank name
-        scope_line = summarize_bank_scope(entry.guid_info)
+        # Strict localized classification line directly beneath bank name
+        scope_line = summarize_bank_scope(entry.guid_info, self._t)
         mapped = self.app.plugin_config.get("event_mapping", {}).get(entry.name)
         if mapped:
             scope_line += "  [Custom GUID]"
@@ -588,7 +588,7 @@ class BanksTab(ctk.CTkFrame):
         plugin_dir = self.app.get_active_plugin_data_dir()
         trigger_bank_reload(plugin_dir)
         self.refresh_banks()
-        self.set_banner("Сигнал перезагрузки отправлен плагину (hot-reload ~1 сек).")
+        self.set_banner(self._t("banks_reload_sent"))
 
     def _on_open_folder(self) -> None:
         plugin_dir = self.app.get_active_plugin_data_dir()

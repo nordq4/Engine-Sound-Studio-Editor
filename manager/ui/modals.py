@@ -54,10 +54,12 @@ class GuidWizardModal(ctk.CTkToplevel):
             text_color=P.TEXT_MUTED,
         ).pack(anchor="w", padx=18, pady=(0, 14))
 
-        all_events = ["(Авто / Не задано)"] + bank_info.events
+        unset_lbl = t("guid_auto_unset")
+        self._unset_lbl = unset_lbl
+        all_events = [unset_lbl] + bank_info.events
 
         def _build_choices(preferred: list[str]) -> list[str]:
-            ordered = ["(Авто / Не задано)"]
+            ordered = [unset_lbl]
             for ev in preferred + bank_info.events:
                 if ev not in ordered:
                     ordered.append(ev)
@@ -68,7 +70,7 @@ class GuidWizardModal(ctk.CTkToplevel):
             ("engine", t("vol_engine"), _build_choices(bank_info.engine_candidates)),
             ("exhaust", t("vol_exhaust"), _build_choices(bank_info.exhaust_candidates)),
             ("turbo", t("vol_turbo"), _build_choices(bank_info.turbo_candidates)),
-            ("start_bad", "Start Bad (неудачный запуск)", all_events),
+            ("start_bad", t("guid_start_bad"), all_events),
         ]
 
         for slot_key, label_text, choices in slots:
@@ -85,9 +87,9 @@ class GuidWizardModal(ctk.CTkToplevel):
                 elif slot_key == "turbo" and bank_info.turbo_candidates:
                     initial = bank_info.turbo_candidates[0]
                 else:
-                    initial = "(Авто / Не задано)"
+                    initial = unset_lbl
 
-            var = ctk.StringVar(value=initial if initial in choices else "(Авто / Не задано)")
+            var = ctk.StringVar(value=initial if initial in choices else unset_lbl)
             self._vars[slot_key] = var
             ctk.CTkOptionMenu(row, values=choices, variable=var, width=280).pack(side="right", fill="x", expand=True)
 
@@ -115,7 +117,7 @@ class GuidWizardModal(ctk.CTkToplevel):
         mapping: dict[str, str] = {}
         for slot, var in self._vars.items():
             val = var.get()
-            if val and val != "(Авто / Не задано)":
+            if val and val != self._unset_lbl:
                 mapping[slot] = val
         self._on_save(self._bank_info.bank_name, mapping)
         self.destroy()

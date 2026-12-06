@@ -378,7 +378,7 @@ class TSSoundStudioApp(_BaseWindow):
     def handle_import_paths(self, paths: list[Path]) -> None:
         plugin_dir = self.get_active_plugin_data_dir()
         if not plugin_dir:
-            self._tabs["banks"].set_banner("Сначала укажите путь к игре на вкладке «Настройки».", is_error=True)
+            self._tabs["banks"].set_banner(self.i18n.t("banks_need_path"), is_error=True)
             return
 
         res = import_sound_files(paths, plugin_dir)
@@ -388,7 +388,7 @@ class TSSoundStudioApp(_BaseWindow):
         if res.errors:
             self._tabs["banks"].set_banner(" | ".join(res.errors), is_error=True)
         elif res.imported_banks:
-            self._tabs["banks"].set_banner(f"Импортированы банки: {', '.join(res.imported_banks)}")
+            self._tabs["banks"].set_banner(self.i18n.t("banks_imported", banks=", ".join(res.imported_banks)))
         elif res.warnings:
             self._tabs["banks"].set_banner(" | ".join(res.warnings), is_error=False)
 
@@ -444,11 +444,13 @@ class TSSoundStudioApp(_BaseWindow):
 
     def _on_language_changed(self, _lang_code: str) -> None:
         self._update_nav_texts()
+        self.refresh_audio_devices()
         self.refresh_top_controls()
         self.refresh_sidebar_status()
         for tab in self._tabs.values():
             if hasattr(tab, "refresh_texts"):
                 tab.refresh_texts()
+        self.refresh_remote_driven_tabs()
 
     # ------------------------------------------------------------------ Top Controls & Audio Devices
     def refresh_audio_devices(self) -> None:
@@ -778,10 +780,13 @@ class TSSoundStudioApp(_BaseWindow):
 
     # ------------------------------------------------------------------ Tray & Lifecycle
     def _on_close_requested(self) -> None:
-        if self.settings.data.get("minimize_to_tray", True) and self.tray._icon is not None:
-            self.withdraw()
-        else:
-            self.quit_app()
+        if self.settings.data.get("minimize_to_tray", True):
+            if self.tray._icon is None:
+                self.tray.start()
+            if self.tray._icon is not None:
+                self.withdraw()
+                return
+        self.quit_app()
 
     def show_from_tray(self) -> None:
         self.deiconify()

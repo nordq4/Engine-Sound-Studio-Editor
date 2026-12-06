@@ -86,11 +86,24 @@ class CatalogTab(ctk.CTkFrame):
 
         self.refresh_texts()
 
+    def _use_en_catalog(self) -> bool:
+        return self.app.i18n.language not in ("ru", "uk", "be", "kk")
+
+    def _brand_display(self, brand: str) -> str:
+        if brand == "ALL":
+            return self._t("catalog_all")
+        if brand == "Американцы (ATS)":
+            return self._t("brand_ats")
+        if brand == "Разное (Кабина/Навигация)":
+            return self._t("brand_misc")
+        return brand
+
     def refresh_texts(self) -> None:
         self._title_lbl.configure(text=self._t("catalog_title"))
         self._btn_refresh.configure(text=f"↻ {self._t('catalog_refresh')}")
         self._search_entry.configure(placeholder_text=self._t("catalog_search"))
-        self._brand_buttons["ALL"].configure(text=self._t("catalog_all"))
+        for b, btn in self._brand_buttons.items():
+            btn.configure(text=self._brand_display(b))
         self._update_filter_styles()
         self.render_cards()
 
@@ -125,18 +138,22 @@ class CatalogTab(ctk.CTkFrame):
 
         items = self.app.remote_service.data.get("catalog", [])
         query = self._search_var.get().strip().lower()
+        use_en = self._use_en_catalog()
 
         filtered = []
         for item in items:
             if self._active_brand != "ALL" and item.get("brand") != self._active_brand:
                 continue
+            desc = (item.get("description_en") or item.get("description", "")) if use_en else item.get("description", "")
+            tags = (item.get("tags_en") or item.get("tags", [])) if use_en else item.get("tags", [])
             if query:
                 hay = " ".join([
                     str(item.get("title", "")),
                     str(item.get("author", "")),
+                    str(item.get("source", "")),
                     str(item.get("brand", "")),
-                    str(item.get("description", "")),
-                    " ".join(item.get("tags", [])),
+                    str(desc),
+                    " ".join(tags),
                 ]).lower()
                 if query not in hay:
                     continue
@@ -144,13 +161,13 @@ class CatalogTab(ctk.CTkFrame):
 
         if not filtered:
             ctk.CTkLabel(
-                self._scroll, text="Ничего не найдено по выбранному фильтру.", text_color=P.TEXT_MUTED
+                self._scroll, text=self._t("catalog_empty"), text_color=P.TEXT_MUTED
             ).pack(pady=40)
             return
 
         for item in filtered:
             card = ctk.CTkFrame(
-                self._scroll, fg_color=P.BG_CARD, border_width=1, border_color=P.BORDER, corner_radius=10
+                self._scroll, fg_color=P.BG_CARD, border_width=1, border_color=P.BORDER, corner_radius=8
             )
             card.pack(fill="x", pady=5)
 
@@ -174,18 +191,18 @@ class CatalogTab(ctk.CTkFrame):
             ctk.CTkButton(
                 top,
                 text=f"⬇ {self._t('catalog_download')}",
-                width=120,
+                width=125,
                 height=30,
                 command=lambda url=item.get("download_url", ""): url and webbrowser.open(url),
             ).pack(side="right")
 
-            # Tags + Brand pill
+            # Tags + Brand + Source pills
             tags_row = ctk.CTkFrame(card, fg_color="transparent")
             tags_row.pack(fill="x", padx=14, pady=(0, 6))
 
             brand_pill = ctk.CTkLabel(
                 tags_row,
-                text=item.get("brand", ""),
+                text=self._brand_display(item.get("brand", "")),
                 font=ctk.CTkFont(size=10, weight="bold"),
                 fg_color=P.ACCENT,
                 text_color=P.TEXT_ON_ACCENT,
@@ -195,7 +212,8 @@ class CatalogTab(ctk.CTkFrame):
             )
             brand_pill.pack(side="left", padx=(0, 6))
 
-            for tag in item.get("tags", []):
+            tags = (item.get("tags_en") or item.get("tags", [])) if use_en else item.get("tags", [])
+            for tag in tags:
                 ctk.CTkLabel(
                     tags_row,
                     text=tag,
@@ -207,18 +225,20 @@ class CatalogTab(ctk.CTkFrame):
                     pady=1,
                 ).pack(side="left", padx=(0, 5))
 
-            if item.get("description"):
+            desc = (item.get("description_en") or item.get("description", "")) if use_en else item.get("description", "")
+            if desc:
                 ctk.CTkLabel(
                     card,
-                    text=item["description"],
+                    text=desc,
                     wraplength=760,
                     justify="left",
                     anchor="w",
                     text_color=P.TEXT_PRIMARY,
                 ).pack(fill="x", padx=14, pady=(0, 8))
 
-            # Dedicated extract_guide box
-            guide = item.get("extract_guide", "").strip()
+            # Dedicated localized extract_guide box
+            guide_raw = (item.get("extract_guide_en") or item.get("extract_guide", "")) if use_en else item.get("extract_guide", "")
+            guide = str(guide_raw).strip()
             if guide:
                 guide_box = ctk.CTkFrame(card, fg_color=P.BG_INPUT, corner_radius=8)
                 guide_box.pack(fill="x", padx=14, pady=(0, 12))

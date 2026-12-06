@@ -139,21 +139,24 @@ class SettingsTab(ctk.CTkScrollableFrame):
         self._sw_automute = ctk.CTkSwitch(c_beh, text="", variable=self._var_automute, command=self._save_behavior)
         self._sw_automute.pack(anchor="w", padx=16, pady=6)
 
+        # Always visible: keep running in background when window is closed (minimize to tray)
+        self._sw_tray = ctk.CTkSwitch(c_beh, text="", variable=self._var_tray, command=self._save_behavior)
+        self._sw_tray.pack(anchor="w", padx=16, pady=6)
+
         self._pro_beh_frame = ctk.CTkFrame(c_beh, fg_color="transparent")
         self._sw_toasts = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_toasts, command=self._save_behavior)
-        self._sw_tray = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_tray, command=self._save_behavior)
         self._sw_autostart = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_autostart, command=self._save_behavior)
         self._sw_autoupdate = ctk.CTkSwitch(self._pro_beh_frame, text="", variable=self._var_autoupdate, command=self._save_behavior)
 
-        for sw in (self._sw_toasts, self._sw_tray, self._sw_autostart, self._sw_autoupdate):
+        for sw in (self._sw_toasts, self._sw_autostart, self._sw_autoupdate):
             sw.pack(anchor="w", padx=16, pady=6)
 
         mrow = ctk.CTkFrame(self._pro_beh_frame, fg_color="transparent")
         mrow.pack(fill="x", padx=16, pady=(6, 4))
         self._btn_update_master = ctk.CTkButton(
             mrow,
-            text="📦 Обновить master.bank вручную (для будущих патчей ETS2/ATS)",
-            width=390,
+            text="",
+            width=410,
             height=30,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
@@ -176,6 +179,7 @@ class SettingsTab(ctk.CTkScrollableFrame):
             self._pro_beh_frame.pack_forget()
 
     def refresh_texts(self) -> None:
+        self._sw_pro.configure(text=self._t("pro_mode"))
         self._hdr_main.configure(text=self._t("settings_title"))
         self._lbl_lang.configure(text=self._t("settings_lang"))
         self._hdr_paths.configure(text=self._t("settings_paths"))
@@ -184,10 +188,11 @@ class SettingsTab(ctk.CTkScrollableFrame):
             btn.configure(text=self._t("settings_browse"))
         self._hdr_beh.configure(text=self._t("settings_behavior"))
         self._sw_autostart.configure(text=self._t("settings_autostart"))
-        self._sw_tray.configure(text=self._t("settings_tray"))
+        self._sw_tray.configure(text=self._t("settings_bg_tray"))
         self._sw_autoupdate.configure(text=self._t("settings_autoupdate"))
         self._sw_automute.configure(text=self._t("settings_automute"))
         self._sw_toasts.configure(text=self._t("settings_toasts"))
+        self._btn_update_master.configure(text=self._t("btn_update_master_bank"))
 
     def _on_lang_changed(self, display_name: str) -> None:
         code = self._lang_name_to_code.get(display_name, "ru")
