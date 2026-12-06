@@ -10,6 +10,7 @@ add_library(ts-fmod-plugin SHARED
     src/fmod_event.cpp
     src/fmod_manager.cpp
     src/dllmain.cpp
+    src/ts-fmod-plugin.rc
     ts-fmod-plugin.def
 )
 

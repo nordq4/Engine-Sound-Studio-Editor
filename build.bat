@@ -121,11 +121,25 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM ----------------------------------------------------------------
+REM STEP 4 (Optional): Build Windows Installer via Inno Setup 6
+REM ----------------------------------------------------------------
+set "ISCC_EXE=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if exist "%ISCC_EXE%" (
+    echo.
+    echo [4/4] Building Windows Installer (dist\TS-Sound-Studio-Setup.exe)...
+    "%ISCC_EXE%" "%ROOT_DIR%\installer.iss"
+) else (
+    echo.
+    echo [INFO] Inno Setup 6 not installed — skipping Setup installer (portable EXE is ready).
+)
+
 echo.
 echo ================================================================
 echo   BUILD SUCCEEDED!
-echo   Output EXE: %ROOT_DIR%\dist\TS-Sound-Studio.exe
-echo   Output DLL: %ROOT_DIR%\plugin\compiled\ts-fmod-plugin.dll
+echo   Portable EXE: %ROOT_DIR%\dist\TS-Sound-Studio.exe
+if exist "%ROOT_DIR%\dist\TS-Sound-Studio-Setup.exe" echo   Installer:    %ROOT_DIR%\dist\TS-Sound-Studio-Setup.exe
+echo   Output DLL:   %ROOT_DIR%\plugin\compiled\ts-fmod-plugin.dll
 echo ================================================================
 pause
 exit /b 0

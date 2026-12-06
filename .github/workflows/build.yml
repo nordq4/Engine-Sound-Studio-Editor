@@ -1,0 +1,119 @@
+name: Build Windows Installer & Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile C++ DLL (ts-fmod-plugin.dll x64 Release)
+        shell: cmd
+        run: |
+          cmake -S plugin -B plugin\build -A x64
+          cmake --build plugin\build --config Release
+          if not exist plugin\compiled\ts-fmod-plugin.dll exit /b 1
+          dir plugin\compiled\ts-fmod-plugin.dll
+
+      - name: Install Python build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Inject optional Telegram secrets from GitHub Actions Secrets
+        shell: pwsh
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if ($env:TG_TOKEN -and $env:TG_CHAT) {
+            @"
+          TELEGRAM_BOT_TOKEN = "$($env:TG_TOKEN)"
+          TELEGRAM_CHAT_ID = "$($env:TG_CHAT)"
+          "@ | Set-Content -Path "manager/telegram_secrets.py" -Encoding UTF8
+            echo "EXTRA_HIDDEN=--hidden-import manager.telegram_secrets" >> $env:GITHUB_ENV
+          } else {
+            echo "EXTRA_HIDDEN=" >> $env:GITHUB_ENV
+          }
+
+      - name: Build standalone TS-Sound-Studio.exe via PyInstaller
+        shell: cmd
+        run: |
+          pyinstaller --noconfirm --clean --onefile --noconsole ^
+            --name "TS-Sound-Studio" ^
+            --icon "manager\assets\icon.ico" ^
+            --add-data "manager\assets;manager\assets" ^
+            --add-data "remote_data.json;." ^
+            --add-data "plugin\compiled\ts-fmod-plugin.dll;plugin\compiled" ^
+            --add-data "plugin\assets\ETS2\master.bank;plugin\assets\ETS2" ^
+            --add-data "plugin\assets\ATS\master.bank;plugin\assets\ATS" ^
+            --collect-all customtkinter ^
+            --collect-all tkinterdnd2 ^
+            --collect-all winotify ^
+            --hidden-import pystray._win32 ^
+            --hidden-import pycaw ^
+            --hidden-import comtypes ^
+            --hidden-import win32clipboard ^
+            --hidden-import win32con ^
+            %EXTRA_HIDDEN% ^
+            manager\main.py
+          if not exist dist\TS-Sound-Studio.exe exit /b 1
+
+      - name: Build Windows Installer (TS-Sound-Studio-Setup.exe) with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc installer.iss
+          if (-not (Test-Path "dist\TS-Sound-Studio-Setup.exe")) {
+            throw "Installer build failed!"
+          }
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TS-Sound-Studio-Windows-x64
+          path: |
+            dist/TS-Sound-Studio-Setup.exe
+            dist/TS-Sound-Studio.exe
+            plugin/compiled/ts-fmod-plugin.dll
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('TS-Sound-Studio {0}', github.ref_name) || 'TS-Sound-Studio (Latest Build)' }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### Скачать TS-Sound-Studio (Windows x64)
+            - **`TS-Sound-Studio-Setup.exe`** — полноценный установщик Windows (рекомендуется)
+            - **`TS-Sound-Studio.exe`** — портативная версия (один файл, не требует установки)
+            - **`ts-fmod-plugin.dll`** — скомпилированный C++ плагин (уже встроен внутрь `.exe`, приложен отдельно для ручной установки)
+
+            > Безопасно для мультиплеера (TruckersMP / LMMP / SCS Конвои): чистый SCS Telemetry SDK, без вмешательства в память игры.
+          files: |
+            dist/TS-Sound-Studio-Setup.exe
+            dist/TS-Sound-Studio.exe
+            plugin/compiled/ts-fmod-plugin.dll
