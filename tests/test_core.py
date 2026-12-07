@@ -512,7 +512,7 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             1,       # connected
             0.65,    # wnd_left
             0.15,    # wnd_right
-            0.65,    # window_pos
+            1.0,     # cabin_out
             1.0,     # effective_open
             0.995,   # smooth_openness
             22000.0, # cutoff_hz
@@ -520,7 +520,7 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             1,       # is_outside
             1,       # head_outside
             1,       # lpf_bypassed
-            1,       # mem_source_ok
+            1,       # source_mode (1 = FMOD Hook)
             5,       # camera_mode (5 = Lean-out)
         )
         self.assertEqual(len(raw), 64)
@@ -530,6 +530,8 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         self.assertTrue(parsed["connected"])
         self.assertAlmostEqual(parsed["wnd_left"], 0.65, places=3)
         self.assertAlmostEqual(parsed["wnd_right"], 0.15, places=3)
+        self.assertAlmostEqual(parsed["cabin_out"], 1.0, places=3)
+        self.assertEqual(parsed["source_mode"], 1)
         self.assertEqual(parsed["camera_mode"], 5)
         self.assertTrue(parsed["is_outside"])
         self.assertTrue(parsed["head_outside"])

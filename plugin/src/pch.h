@@ -49,6 +49,7 @@
 #include "config.h"
 #include "game_memory.h"
 #include "shared_acoustics.h"
+#include "fmod_hook.h"
 #include "fmod_event.h"
 #include "fmod_manager.h"
 

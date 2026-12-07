@@ -85,6 +85,7 @@ fmod_manager::~fmod_manager()
     publish_shared_acoustics(false);
     shared_acoustics_.close();
     shared_control_.close();
+    fmod_hook::shutdown();
     write_runtime_status(false);
     unload_mod_banks();
     release_dsp_chain();
@@ -625,6 +626,7 @@ void fmod_manager::update_dsp_parameters()
     if (dsp_cabin_muffle_ != nullptr)
     {
         const bool acoustics_active = (d.enabled || d.camera_tracking);
+        fmod_hook::set_override_game_params(acoustics_active);
         const bool outside_now = camera_outside_ || head_outside_cabin_;
         const float f_closed_raw = std::clamp(d.cabin_muffle_hz, 300.0f, 6000.0f);
         const float f_open = outside_now
@@ -772,7 +774,7 @@ void fmod_manager::publish_shared_acoustics(const bool connected)
     data.connected = connected ? 1u : 0u;
     data.window_left = wnd_left_;
     data.window_right = wnd_right_;
-    data.window_pos = current_window_open_;
+    data.cabin_out = head_outside_cabin_ ? 1.0f : mem_cabin_out_;
     data.effective_open = effective_open_;
     data.smooth_openness = smooth_openness_;
     data.cutoff_hz = current_cutoff_hz_;
@@ -780,10 +782,10 @@ void fmod_manager::publish_shared_acoustics(const bool connected)
     data.is_outside = is_outside() ? 1u : 0u;
     data.head_outside = head_outside_cabin_ ? 1u : 0u;
     data.lpf_bypassed = lpf_bypassed_ ? 1u : 0u;
-    data.mem_source_ok = mem_source_ok_ ? 1u : 0u;
-    data.camera_mode = (!interior_camera_)
-                           ? 2u
-                           : ((camera_outside_ || head_outside_cabin_) ? 5u : 1u);
+    data.source_mode = acoustics_source_mode_;
+    data.camera_mode = head_outside_cabin_
+                           ? 5u
+                           : (camera_outside_ ? 2u : 1u);
     shared_acoustics_.write(data);
 }
 
@@ -809,6 +811,9 @@ bool fmod_manager::init()
         return false;
     }
 
+    // Register our own FMOD Studio System pointer BEFORE enabling hooks so our calls pass straight through
+    fmod_hook::set_plugin_system(system_);
+
     res = system_->initialize(128, FMOD_STUDIO_INIT_NORMAL, FMOD_INIT_NORMAL, nullptr);
     if (res != FMOD_OK)
     {
@@ -827,6 +832,10 @@ bool fmod_manager::init()
     config->load_config();
     runtime_muted_ = config->plugin_muted;
     runtime_dimmed_ = config->plugin_dimmed;
+
+    // Install patch-independent MinHook detours on fmodstudio.dll (captures real wnd_left, wnd_right, cabin_out)
+    fmod_hook::set_override_game_params(config->dsp.enabled || config->dsp.camera_tracking);
+    fmod_hook::install(scs_log_);
 
     refresh_audio_drivers();
     apply_audio_device();
@@ -1476,8 +1485,46 @@ void fmod_manager::set_dimmed(const bool dimmed)
     }
 }
 
+void fmod_manager::apply_hook_acoustics_state(const fmod_hook::intercepted_state_t& state)
+{
+    fmod_hook_hits_ = state.hit_count;
+    if (!state.active) return;
+
+    const float wl = std::clamp(state.wnd_left, 0.0f, 1.0f);
+    const float wr = std::clamp(state.wnd_right, 0.0f, 1.0f);
+    const float cab_out = std::clamp(state.cabin_out, 0.0f, 1.0f);
+    const float win_pos = std::max(wl, wr);
+    const bool ext_now = (cab_out > 0.5f);
+
+    const bool changed =
+        (acoustics_source_mode_ != 1u) ||
+        !common::cmpf(wl, wnd_left_, 0.002f) ||
+        !common::cmpf(wr, wnd_right_, 0.002f) ||
+        !common::cmpf(cab_out, mem_cabin_out_, 0.002f) ||
+        (camera_outside_ != ext_now);
+
+    acoustics_source_mode_ = 1u;
+    mem_source_ok_ = true;
+    wnd_left_ = wl;
+    wnd_right_ = wr;
+    mem_cabin_out_ = cab_out;
+    current_window_open_ = win_pos;
+    camera_outside_ = ext_now;
+    interior_camera_ = !ext_now;
+    camera_mode_ = head_outside_cabin_ ? 5 : (ext_now ? 2 : 1);
+
+    if (changed)
+    {
+        update_3d_listener();
+        status_dirty_ = true;
+    }
+}
+
 void fmod_manager::apply_game_acoustics_state(const scs_sound_state_t& state, const bool mem_valid)
 {
+    // If patch-independent FMOD Hook is already delivering live parameters, never let exe-memory fallback overwrite them
+    if (acoustics_source_mode_ == 1u) return;
+
     mem_source_ok_ = mem_valid && state.valid;
     if (!mem_source_ok_) return;
 
@@ -1488,12 +1535,14 @@ void fmod_manager::apply_game_acoustics_state(const scs_sound_state_t& state, co
     const bool ext_now = (!state.interior_camera) || (!state.is_camera_inside) || (cab_out > 0.5f);
 
     const bool changed =
+        (acoustics_source_mode_ != 2u) ||
         !common::cmpf(wl, wnd_left_, 0.002f) ||
         !common::cmpf(wr, wnd_right_, 0.002f) ||
         !common::cmpf(cab_out, mem_cabin_out_, 0.002f) ||
         (camera_outside_ != ext_now) ||
         (interior_camera_ != state.interior_camera);
 
+    acoustics_source_mode_ = 2u;
     wnd_left_ = wl;
     wnd_right_ = wr;
     mem_cabin_out_ = cab_out;
@@ -1819,10 +1868,13 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["head_outside"] = head_outside_cabin_;
     j["lpf_bypassed"] = lpf_bypassed_;
     j["mem_source_ok"] = mem_source_ok_;
+    j["source_mode"] = acoustics_source_mode_;
+    j["fmod_hook_hits"] = fmod_hook_hits_;
     j["camera_mode"] = camera_mode_;
     j["muffle_cutoff_hz"] = current_cutoff_hz_;
     j["wnd_left"] = wnd_left_;
     j["wnd_right"] = wnd_right_;
+    j["cabin_out"] = head_outside_cabin_ ? 1.0f : mem_cabin_out_;
     j["window_pos"] = current_window_open_;
     j["effective_open"] = effective_open_;
     j["smooth_openness"] = smooth_openness_;

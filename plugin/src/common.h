@@ -13,7 +13,7 @@
 namespace common
 {
     inline constexpr const char* plugin_name = "TS-Sound-Studio";
-    inline constexpr const char* plugin_version = "3.2.0";
+    inline constexpr const char* plugin_version = "3.2.1";
 
     inline bool is_remote_event(const std::string& lower_path)
     {

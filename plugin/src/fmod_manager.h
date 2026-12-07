@@ -52,9 +52,11 @@ class fmod_manager
     bool runtime_muted_ = false;
     bool runtime_dimmed_ = false;
     bool mem_source_ok_ = false;
+    uint32_t acoustics_source_mode_ = 0; // 0=HeadOffset, 1=FMOD Hook, 2=Memory fallback
+    uint32_t fmod_hook_hits_ = 0;
     bool camera_outside_ = false;
     bool interior_camera_ = true;
-    int camera_mode_ = 1; // 1=Cabin, 2=Exterior
+    int camera_mode_ = 1; // 1=Cabin, 2=Exterior, 5=Lean-out
     bool head_outside_cabin_ = false; // True when driver leans head out the window in Camera #1 (SCS head_offset)
     bool has_head_default_pos_ = false;
     float head_default_x_ = 0.0f;
@@ -67,7 +69,7 @@ class fmod_manager
     float head_pitch_rad_ = 0.0f;
     float focus_fade_gain_ = 1.0f;
     float current_window_open_ = 0.0f; // window_pos = max(wnd_left_, wnd_right_) in [0.0..1.0]
-    float effective_open_ = 0.0f;      // max(window_pos, outside_factor)
+    float effective_open_ = 0.0f;      // max(cabin_out, max(wnd_left, wnd_right))
     float smooth_openness_ = 0.0f;     // ~150ms smoothed openness for click-free LPF & gain transitions
     float smooth_interior_gain_ = 1.0f;
     float smooth_pan_ = 0.0f;
@@ -155,7 +157,8 @@ public:
     bool is_dimmed() const { return runtime_dimmed_; }
     bool is_game_paused() const { return game_paused_; }
 
-    // Direct ETS2/ATS memory + SCS telemetry acoustics inputs (no keybinds or controls.sii required!)
+    // Patch-independent FMOD Hook (primary) + memory fallback + SCS head_offset lean-out
+    void apply_hook_acoustics_state(const fmod_hook::intercepted_state_t& state);
     void apply_game_acoustics_state(const scs_sound_state_t& state, bool mem_valid);
     void set_head_default_position(float x, float y, float z);
     void set_head_state(float off_x, float off_y, float off_z, float yaw_rad, float pitch_rad);

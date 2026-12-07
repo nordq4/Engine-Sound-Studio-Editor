@@ -25,7 +25,7 @@ struct shared_acoustics_t
     uint32_t connected;
     float window_left;
     float window_right;
-    float window_pos;
+    float cabin_out;
     float effective_open;
     float smooth_openness;
     float cutoff_hz;
@@ -33,7 +33,7 @@ struct shared_acoustics_t
     uint32_t is_outside;
     uint32_t head_outside;
     uint32_t lpf_bypassed;
-    uint32_t mem_source_ok;
+    uint32_t source_mode; // 1 = FMOD Hook (patch-independent), 2 = Memory fallback, 0 = HeadOffset only
     uint32_t camera_mode; // 1 = Cabin, 2 = Exterior, 5 = Lean-out
 };
 

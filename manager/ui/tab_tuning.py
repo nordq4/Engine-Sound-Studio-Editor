@@ -496,20 +496,26 @@ class TuningTab(ctk.CTkScrollableFrame):
                 )
             return
 
-        wl_pct = int(round(max(0.0, min(1.0, float(rt.get("wnd_left", 0.0)))) * 100))
-        wr_pct = int(round(max(0.0, min(1.0, float(rt.get("wnd_right", 0.0)))) * 100))
+        wl = max(0.0, min(1.0, float(rt.get("wnd_left", 0.0))))
+        wr = max(0.0, min(1.0, float(rt.get("wnd_right", 0.0))))
+        cab_out = max(0.0, min(1.0, float(rt.get("cabin_out", 1.0 if rt.get("is_outside", False) else 0.0))))
+        wl_pct = int(round(wl * 100))
+        wr_pct = int(round(wr * 100))
+        src_mode = int(rt.get("source_mode", 0))
         cam_mode = int(rt.get("camera_mode", 1))
-        is_outside = bool(rt.get("is_outside", rt.get("camera_outside", False)))
+        is_outside = bool(rt.get("is_outside", cab_out > 0.5))
         head_out = bool(rt.get("head_outside", False))
         lpf_bypassed = bool(rt.get("lpf_bypassed", False))
         cutoff = int(round(float(rt.get("muffle_cutoff_hz", dsp.get("cabin_muffle_hz", 2000.0)))))
 
         if cam_mode == 5 or (head_out and not bool(rt.get("camera_outside", False))):
             cam_label = "Выглянул"
-        elif cam_mode == 2 or is_outside:
+        elif cam_mode == 2 or cab_out > 0.5 or is_outside:
             cam_label = "Внешняя"
         else:
             cam_label = "Кабина"
+
+        src_tag = "[FMOD]" if src_mode == 1 else ("[MEM]" if src_mode == 2 else "[SDK]")
 
         if not acoustics_on:
             filter_label = "Муфлинг выкл (Bypass)"
@@ -519,10 +525,13 @@ class TuningTab(ctk.CTkScrollableFrame):
             color = P.STATUS_GREEN
         else:
             filter_label = f"Срез: {cutoff} Hz (Q=0.707)"
-            color = P.STATUS_GREEN if (wl_pct > 5 or wr_pct > 5 or is_outside) else P.ACCENT_BRIGHT
+            color = P.STATUS_GREEN if (wl_pct > 5 or wr_pct > 5 or cab_out > 0.5 or is_outside) else P.ACCENT_BRIGHT
 
         self._lbl_live_acoustics.configure(
-            text=f"● LIVE: Окна: Л {wl_pct}% | П {wr_pct}%  |  Камера: {cam_label}  |  {filter_label}",
+            text=(
+                f"● LIVE {src_tag}: Окна: Л {wl_pct}% ({wl:.2f}) | П {wr_pct}% ({wr:.2f})  |  "
+                f"cabin_out: {cab_out:.2f} ({cam_label})  |  {filter_label}"
+            ),
             text_color=color,
         )
 

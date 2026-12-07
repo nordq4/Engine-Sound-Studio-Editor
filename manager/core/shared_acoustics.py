@@ -44,7 +44,7 @@ def unpack_shared_acoustics(raw: bytes) -> dict[str, Any] | None:
     (
         wnd_left,
         wnd_right,
-        window_pos,
+        cabin_out,
         effective_open,
         smooth_openness,
         cutoff_hz,
@@ -52,7 +52,7 @@ def unpack_shared_acoustics(raw: bytes) -> dict[str, Any] | None:
         is_outside,
         head_outside,
         lpf_bypassed,
-        mem_source_ok,
+        source_mode,
         camera_mode,
     ) = fields[4:]
 
@@ -61,16 +61,18 @@ def unpack_shared_acoustics(raw: bytes) -> dict[str, Any] | None:
         "connected": bool(connected),
         "wnd_left": float(wnd_left),
         "wnd_right": float(wnd_right),
-        "window_pos": float(window_pos),
+        "cabin_out": float(cabin_out),
+        "window_pos": float(max(wnd_left, wnd_right)),
         "effective_open": float(effective_open),
         "smooth_openness": float(smooth_openness),
         "muffle_cutoff_hz": float(cutoff_hz),
         "head_offset_x": float(head_offset_x),
         "is_outside": bool(is_outside),
-        "camera_outside": bool(camera_mode == 2 or (is_outside and not head_outside)),
+        "camera_outside": bool(camera_mode == 2 or (cabin_out > 0.5 and not head_outside)),
         "head_outside": bool(head_outside or camera_mode == 5),
         "lpf_bypassed": bool(lpf_bypassed),
-        "mem_source_ok": bool(mem_source_ok),
+        "mem_source_ok": bool(source_mode in (1, 2)),
+        "source_mode": int(source_mode),
         "camera_mode": int(camera_mode) if camera_mode in (1, 2, 5) else (2 if is_outside else 1),
     }
 

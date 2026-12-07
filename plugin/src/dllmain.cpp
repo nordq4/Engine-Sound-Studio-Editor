@@ -194,13 +194,21 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     g_last_frame_time = now;
     g_has_frame_time = true;
 
-    // 1. Focus, global Mute/Dim hotkeys, direct ETS2 sound_library_t state & SCS head_offset lean-out
+    // 1. Focus, global Mute/Dim hotkeys, patch-independent FMOD Hook (primary), memory fallback & head_offset lean-out
     g_fmod->set_window_focused(is_game_window_focused());
     process_global_hotkeys();
 
-    scs_sound_state_t mem_state{};
-    const bool mem_ok = g_game_memory.read_sound_state(mem_state);
-    g_fmod->apply_game_acoustics_state(mem_state, mem_ok);
+    const auto hook_state = fmod_hook::read_state();
+    if (hook_state.active)
+    {
+        g_fmod->apply_hook_acoustics_state(hook_state);
+    }
+    else
+    {
+        scs_sound_state_t mem_state{};
+        const bool mem_ok = g_game_memory.read_sound_state(mem_state);
+        g_fmod->apply_game_acoustics_state(mem_state, mem_ok);
+    }
 
     float h_turns = g_telemetry.head_offset.orientation.heading;
     if (h_turns > 0.5f) h_turns -= 1.0f;
