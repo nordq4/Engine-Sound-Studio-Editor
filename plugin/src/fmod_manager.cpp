@@ -84,6 +84,7 @@ fmod_manager::~fmod_manager()
 {
     publish_shared_acoustics(false);
     shared_acoustics_.close();
+    shared_control_.close();
     write_runtime_status(false);
     unload_mod_banks();
     release_dsp_chain();
@@ -303,6 +304,19 @@ void fmod_manager::register_standard_scs_buses()
     }
 }
 
+void fmod_manager::lock_raw_fmod_global_params()
+{
+    // Lock standard master.bank global parameters to 1.0 (full open/outside raw signal)
+    // so SCS's built-in tin-can cabin/window high-pass filter NEVER engages or strips bass!
+    // All cabin muffling is done cleanly by our own zero-resonance Butterworth DSP on bus:/outside.
+    set_global_parameter("wnd_left", 1.0f);
+    set_global_parameter("wnd_right", 1.0f);
+    set_global_parameter("cabin_out", 1.0f);
+    set_global_parameter("cabin_type", 0.0f);
+    set_global_parameter("surr_type", 0.0f);
+    set_global_parameter("cabin_rot", 0.0f);
+}
+
 void fmod_manager::setup_dsp_chain()
 {
     if (core_system_ == nullptr) return;
@@ -313,7 +327,7 @@ void fmod_manager::setup_dsp_chain()
         return;
     }
 
-    // 1. Master 3-Band Bass EQ (12dB phase-clean slope; bypassed completely when bass_gain_db == 0)
+    // 1. Optional Master 3-Band Bass Boost EQ (12dB phase-clean slope; bypassed completely when bass_gain_db == 0)
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_THREE_EQ, &dsp_three_eq_) == FMOD_OK && dsp_three_eq_ != nullptr)
     {
         dsp_three_eq_->setParameterInt(FMOD_DSP_THREE_EQ_CROSSOVERSLOPE, FMOD_DSP_THREE_EQ_CROSSOVERSLOPE_12DB);
@@ -325,18 +339,23 @@ void fmod_manager::setup_dsp_chain()
         master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_three_eq_);
     }
 
-    // 2. Single-Path Studio Cabin Muffling Filter (Pure Butterworth 24dB/oct Low-Pass, Q=0.707, zero resonance)
-    // Attached at DSP_HEAD on bus:/outside/exterior once master.bank is loaded (fallback: bus:/outside -> Master).
+    // 2. Warm Butterworth Cabin Muffling DSP (FMOD_DSP_TYPE_MULTIBAND_EQ, strictly NO resonance, NO High-Pass!):
+    //    - Band A: LOWPASS_12DB, Q=0.707 (velvety natural cabin-glass roll-off, zero ringing/tin-can)
+    //    - Band B: LOWSHELF @ 105 Hz, Q=0.707 (preserves deep V8/turbo sub-180Hz rumble inside closed cab)
+    //    - Bands C/D/E: DISABLED
+    // Attached strictly to bus:/outside (engine/exhaust/turbo/effects), NEVER touching bus:/cabin/interior!
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_MULTIBAND_EQ, &dsp_cabin_muffle_) == FMOD_OK && dsp_cabin_muffle_ != nullptr)
     {
-        // Band A: Maximally flat Butterworth 24dB/oct low-pass (Q=0.707 = ZERO resonant tin-can peak!)
-        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_24DB);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 1200.0f);
+        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 2000.0f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, 0.0f);
 
-        // Disable bands B, C, D, E so NO secondary shelves or bandpass coloration can ever create a "tin can" sound
-        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
+        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWSHELF);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 105.0f);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 0.707f);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, 0.0f);
+
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_D_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_E_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
@@ -352,18 +371,18 @@ void fmod_manager::setup_dsp_chain()
         dsp_pan_->setBypass(true);
     }
 
-    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (Master Bass EQ + 24dB Cabin Muffle + Stereo Pan) created");
+    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Software DSP chain (Master Bass EQ + Butterworth 12dB LPF + 105Hz LowShelf + Stereo Pan) created");
 }
 
 void fmod_manager::attach_cabin_muffle_dsp()
 {
     if (dsp_cabin_muffle_ == nullptr) return;
 
-    // Prefer bus:/outside/exterior (direct parent of truck_engine/exhaust/turbo/effects) so ONLY exterior sounds
-    // are muffled & panned BEFORE any master.bank sends, leaving interior switches/blinkers/UI 100% crisp!
+    // Attach strictly to bus:/outside (covers all truck_engine/exhaust/turbo/effects/noise sub-buses)
+    // and NEVER touches bus:/cabin/interior (blinkers, sticks, buttons stay 100% crisp!).
     FMOD::ChannelGroup* desired_group = nullptr;
     const char* target_label = "Master ChannelGroup (fallback)";
-    for (const char* candidate : {"outside/exterior", "outside"})
+    for (const char* candidate : {"outside", "outside/exterior"})
     {
         if (auto* bus = get_bus(candidate))
         {
@@ -390,14 +409,13 @@ void fmod_manager::attach_cabin_muffle_dsp()
     }
 
     muffle_target_group_ = desired_group;
-    // Attach at DSP_HEAD (output end of bus) so ALL mixed truck sub-buses pass through our muffle + pan DSPs!
     muffle_target_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_cabin_muffle_);
     if (dsp_pan_ != nullptr)
     {
         muffle_target_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_pan_);
     }
 
-    std::string msg = std::string("[TS-Sound-Studio] Attached 24dB Cabin Muffle & Pan DSP to bus:/") + target_label + " (DSP_HEAD)";
+    std::string msg = std::string("[TS-Sound-Studio] Attached Butterworth Cabin Muffle (Q=0.707 + 105Hz LowShelf) to bus:/") + target_label;
     scs_log_(SCS_LOG_TYPE_message, msg.c_str());
     update_dsp_parameters();
 }
@@ -602,36 +620,47 @@ void fmod_manager::update_dsp_parameters()
         }
     }
 
-    // 2. Single-Path Pure Butterworth 24dB/oct Low-Pass (FMOD_DSP_TYPE_MULTIBAND_EQ, Q=0.707f, ZERO resonance/tin-can)
+    // 2. Warm Butterworth 12dB/oct Low-Pass (Q=0.707, ZERO resonance, ZERO High-Pass!)
+    //    + 105 Hz Low-Shelf so deep V8/turbo bass below 180 Hz stays velvety and dense inside closed cabin.
     if (dsp_cabin_muffle_ != nullptr)
     {
         const bool acoustics_active = (d.enabled || d.camera_tracking);
         const bool outside_now = camera_outside_ || head_outside_cabin_;
-        const float f_closed = std::clamp(d.cabin_muffle_hz, 200.0f, 6000.0f);
-        // When outside or leaning out, target ceiling is always 20000 Hz for completely uncolored audio
+        const float f_closed_raw = std::clamp(d.cabin_muffle_hz, 300.0f, 6000.0f);
         const float f_open = outside_now
-                                 ? 20000.0f
-                                 : std::clamp(d.open_window_hz, std::max(f_closed, 6000.0f), 20000.0f);
+                                 ? 22000.0f
+                                 : std::clamp(d.open_window_hz, std::max(f_closed_raw + 500.0f, 8000.0f), 22000.0f);
         const float strength = std::clamp(d.muffle_strength, 0.0f, 1.0f);
 
-        // Smooth logarithmic cutoff interpolation between f_closed and f_open (zero clicks / zero wah-wah artifacts)
-        const float log_closed = std::log(f_closed);
-        const float log_open = std::log(f_open);
-        const float cutoff_hz = std::clamp(std::exp(log_closed + (log_open - log_closed) * openness), f_closed, f_open);
+        // Effective closed cutoff scales smoothly with muffle_strength (at strength=1.0 -> exact f_closed_raw)
+        const float f_closed = std::clamp(f_open * std::pow(f_closed_raw / f_open, strength), 300.0f, f_open);
 
-        // Exact bypass rule:
-        //   effective_open / smooth_openness >= 0.99f -> setBypass(true) so signal passes 100% pure with zero phase shift!
-        //   smooth_openness < 0.99f                   -> setBypass(false) with pure Butterworth Q = 0.707f
-        const bool should_bypass = !acoustics_active || (strength <= 0.01f) || (openness >= 0.99f);
+        // Exact logarithmic interpolation with power 0.6:
+        //   cutoff = freq_closed * pow(freq_open / freq_closed, pow(open_factor, 0.6))
+        // Opens the high spectrum naturally on the very first 15-20% of window roll-down!
+        const float curve = std::pow(openness, 0.6f);
+        const float cutoff_hz = std::clamp(f_closed * std::pow(f_open / f_closed, curve), f_closed, f_open);
+
+        // Exact bypass rule: fully open / exterior / disabled -> setBypass(true) for 100% untouched 22 kHz audio
+        const bool should_bypass = !acoustics_active || (strength <= 0.01f) || (openness >= 0.99f) || (cutoff_hz >= 21500.0f);
 
         lpf_bypassed_ = should_bypass;
-        current_cutoff_hz_ = should_bypass ? 20000.0f : cutoff_hz;
+        current_cutoff_hz_ = should_bypass ? 22000.0f : cutoff_hz;
 
         dsp_cabin_muffle_->setBypass(should_bypass);
         if (!should_bypass)
         {
+            // Band A: Pure Butterworth 12dB/oct LPF (Q=0.707 -> zero resonant ringing)
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, cutoff_hz);
+
+            // Band B: Warm 105 Hz Low-Shelf preserving sub-180 Hz rumble when cabin exterior volume is lowered (-4..-6 dB)
+            const float closed_gain = std::clamp(1.0f - (1.0f - config->volumes.environment) * strength, 0.15f, 1.0f);
+            const float atten_db = std::max(0.0f, -20.0f * std::log10(closed_gain));
+            const float low_shelf_db = std::clamp(atten_db * 0.65f, 0.0f, 4.5f) * (1.0f - openness) * strength;
+            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 105.0f);
+            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 0.707f);
+            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, low_shelf_db);
         }
     }
 
@@ -647,31 +676,70 @@ void fmod_manager::update_dsp_parameters()
     }
 }
 
+void fmod_manager::poll_live_control_shm()
+{
+    if (config == nullptr) return;
+    shared_control_t ctrl{};
+    if (!shared_control_.poll(ctrl)) return;
+
+    config->dsp.enabled = (ctrl.dsp_enabled != 0u);
+    config->dsp.camera_tracking = (ctrl.camera_tracking != 0u);
+    if (std::isfinite(ctrl.cabin_muffle_hz))
+        config->dsp.cabin_muffle_hz = std::clamp(ctrl.cabin_muffle_hz, 300.0f, 6000.0f);
+    if (std::isfinite(ctrl.open_window_hz))
+        config->dsp.open_window_hz = std::clamp(ctrl.open_window_hz, 6000.0f, 22000.0f);
+    if (std::isfinite(ctrl.muffle_strength))
+        config->dsp.muffle_strength = std::clamp(ctrl.muffle_strength, 0.0f, 1.0f);
+    if (std::isfinite(ctrl.bass_gain_db))
+        config->dsp.bass_gain_db = std::clamp(ctrl.bass_gain_db, -12.0f, 12.0f);
+    if (std::isfinite(ctrl.low_crossover_hz))
+        config->dsp.low_crossover_hz = std::clamp(ctrl.low_crossover_hz, 60.0f, 400.0f);
+
+    if (std::isfinite(ctrl.vol_environment))
+        config->volumes.environment = std::clamp(ctrl.vol_environment, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_master))
+        config->volumes.master = std::clamp(ctrl.vol_master, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_engine))
+        config->volumes.engine = std::clamp(ctrl.vol_engine, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_exhaust))
+        config->volumes.exhaust = std::clamp(ctrl.vol_exhaust, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_turbo))
+        config->volumes.turbo = std::clamp(ctrl.vol_turbo, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_brakes))
+        config->volumes.brakes = std::clamp(ctrl.vol_brakes, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_interior))
+        config->volumes.interior = std::clamp(ctrl.vol_interior, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_warnings))
+        config->volumes.warnings = std::clamp(ctrl.vol_warnings, 0.0f, 2.0f);
+    if (std::isfinite(ctrl.vol_navigation))
+        config->volumes.navigation = std::clamp(ctrl.vol_navigation, 0.0f, 2.0f);
+
+    status_dirty_ = true;
+}
+
 void fmod_manager::update_acoustics(const float dt)
 {
     if (config == nullptr) return;
 
-    // Combined effective openness (100% in C++, independent of keyboard/wheel/gamepad bindings):
-    //   outside_factor = 1.0f if exterior camera OR driver head leaning outside cabin boundary
-    //   window_pos     = continuous [0.0..1.0] read directly from ETS2/ATS sound_library_t
-    //   effective_open = max(window_pos, outside_factor)
-    const float outside_factor = (camera_outside_ || head_outside_cabin_) ? 1.0f : 0.0f;
-    const float window_pos = std::clamp(current_window_open_, 0.0f, 1.0f);
-    effective_open_ = std::max(window_pos, outside_factor);
+    // Exact open_factor directly from ETS2/ATS game memory + lean-out:
+    //   open_factor = max(cabin_out, max(wnd_left, wnd_right)) in [0.0..1.0]
+    //   If exterior camera or head leaning outside cab -> cabin_out_eff = 1.0
+    const float cabin_out_eff = (camera_outside_ || head_outside_cabin_) ? 1.0f : std::clamp(mem_cabin_out_, 0.0f, 1.0f);
+    const float window_max = std::max(std::clamp(wnd_left_, 0.0f, 1.0f), std::clamp(wnd_right_, 0.0f, 1.0f));
+    current_window_open_ = window_max;
+    effective_open_ = std::clamp(std::max(cabin_out_eff, window_max), 0.0f, 1.0f);
 
-    // Smooth ~150ms exponential lerp (tau = 0.05s -> 95% settled in 150ms; silky-smooth, zero clicks)
+    // Smooth ~150ms exponential lerp (tau = 0.05s -> click-free transitions)
     const float clamped_dt = std::clamp(dt, 0.001f, 0.1f);
     const float alpha = 1.0f - std::exp(-clamped_dt / 0.05f);
-    const float prev_open = smooth_openness_;
     smooth_openness_ += (effective_open_ - smooth_openness_) * alpha;
     if (std::fabs(effective_open_ - smooth_openness_) < 0.0005f)
     {
         smooth_openness_ = effective_open_;
     }
 
-    // Smoothly attenuate interior cabin clicks/blinkers when camera is outside the cab
+    // Keep interior switches/blinkers crisp inside cabin; attenuate smoothly when camera is outside
     const float target_int = camera_outside_ ? 0.15f : (head_outside_cabin_ ? 0.55f : 1.0f);
-    const float prev_int = smooth_interior_gain_;
     smooth_interior_gain_ += (target_int - smooth_interior_gain_) * alpha;
     if (std::fabs(target_int - smooth_interior_gain_) < 0.001f)
     {
@@ -690,18 +758,11 @@ void fmod_manager::update_acoustics(const float dt)
         const float head_pan = std::clamp(std::sin(head_yaw_rad_) * 0.22f, -0.25f, 0.25f);
         target_pan = std::clamp(win_diff + head_pan, -0.35f, 0.35f);
     }
-
-    const float prev_pan = smooth_pan_;
     smooth_pan_ += (target_pan - smooth_pan_) * alpha;
 
-    if (!common::cmpf(prev_open, smooth_openness_, 0.0003f) ||
-        !common::cmpf(prev_int, smooth_interior_gain_, 0.0005f) ||
-        !common::cmpf(prev_pan, smooth_pan_, 0.002f))
-    {
-        update_dsp_parameters();
-        apply_category_volumes();
-    }
-
+    // Apply DSP parameters & bus volumes on EVERY telemetry frame so live UI sliders & window moves respond with zero lag!
+    update_dsp_parameters();
+    apply_category_volumes();
     publish_shared_acoustics(true);
 }
 
@@ -720,6 +781,9 @@ void fmod_manager::publish_shared_acoustics(const bool connected)
     data.head_outside = head_outside_cabin_ ? 1u : 0u;
     data.lpf_bypassed = lpf_bypassed_ ? 1u : 0u;
     data.mem_source_ok = mem_source_ok_ ? 1u : 0u;
+    data.camera_mode = (!interior_camera_)
+                           ? 2u
+                           : ((camera_outside_ || head_outside_cabin_) ? 5u : 1u);
     shared_acoustics_.write(data);
 }
 
@@ -1191,13 +1255,9 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
     attach_cabin_muffle_dsp();
     apply_3d_source_positions();
 
-    // Force single clean direct exterior bus path in master.bank (cabin_out=1.0, window returns muted).
-    set_global_parameter("cabin_out", 1.0f);
-    set_global_parameter("cabin_type", 0.0f);
-    set_global_parameter("surr_type", 0.0f);
-    set_global_parameter("cabin_rot", 0.0f);
-    set_global_parameter("wnd_left", 0.0f);
-    set_global_parameter("wnd_right", 0.0f);
+    // Lock FMOD Studio global parameters (wnd_left=1.0, wnd_right=1.0, cabin_out=1.0) so standard master.bank
+    // ALWAYS outputs full-spectrum raw bass without SCS's tin-can window filter.
+    lock_raw_fmod_global_params();
 
     apply_category_volumes();
     update_dsp_parameters();
@@ -1423,21 +1483,24 @@ void fmod_manager::apply_game_acoustics_state(const scs_sound_state_t& state, co
 
     const float wl = std::clamp(state.window_left, 0.0f, 1.0f);
     const float wr = std::clamp(state.window_right, 0.0f, 1.0f);
+    const float cab_out = std::clamp(state.cabin_out, 0.0f, 1.0f);
     const float win_pos = std::max(wl, wr);
-    const bool ext_now = (!state.interior_camera) || (!state.is_camera_inside) || (state.cabin_out > 0.5f);
+    const bool ext_now = (!state.interior_camera) || (!state.is_camera_inside) || (cab_out > 0.5f);
 
     const bool changed =
         !common::cmpf(wl, wnd_left_, 0.002f) ||
         !common::cmpf(wr, wnd_right_, 0.002f) ||
+        !common::cmpf(cab_out, mem_cabin_out_, 0.002f) ||
         (camera_outside_ != ext_now) ||
         (interior_camera_ != state.interior_camera);
 
     wnd_left_ = wl;
     wnd_right_ = wr;
+    mem_cabin_out_ = cab_out;
     current_window_open_ = win_pos;
     interior_camera_ = state.interior_camera;
     camera_outside_ = ext_now;
-    camera_mode_ = ext_now ? 2 : 1;
+    camera_mode_ = (!state.interior_camera) ? 2 : (ext_now ? 5 : 1);
 
     if (changed)
     {
@@ -1807,7 +1870,9 @@ void fmod_manager::tick(const float dt, const bool engine_running)
 {
     const bool engine_just_started = engine_running && !engine_running_active_;
     engine_running_active_ = engine_running;
+    poll_live_control_shm();
     check_hot_reload();
+    lock_raw_fmod_global_params();
     update_master_gain(dt);
     update_acoustics(dt);
 

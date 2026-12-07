@@ -96,34 +96,11 @@ bool config::load_config()
         const auto& d = j["dsp"];
         dsp.enabled = get_or<bool>(d, "enabled", false);
         dsp.camera_tracking = get_or<bool>(d, "camera_tracking", false);
-        dsp.cabin_muffle_hz = std::clamp(get_or<float>(d, "cabin_muffle_hz", 750.0f), 200.0f, 6000.0f);
-        dsp.open_window_hz = std::clamp(get_or<float>(d, "open_window_hz", 18000.0f), 3000.0f, 20000.0f);
-        dsp.muffle_strength = std::clamp(get_or<float>(d, "muffle_strength", 0.80f), 0.0f, 1.0f);
-        dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 0.0f), -12.0f, 15.0f);
-        dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 600.0f);
-        dsp.window_bass_comp_db = std::clamp(get_or<float>(d, "window_bass_comp_db", 3.5f), 0.0f, 12.0f);
-        dsp.tin_can_cut_db = std::clamp(get_or<float>(d, "tin_can_cut_db", 4.5f), 0.0f, 15.0f);
-        dsp.window_open_override = get_or<float>(d, "window_open_override", -1.0f);
-        dsp.window_toggle_key = get_or<std::string>(d, "window_toggle_key", "");
-        dsp.window_left_open_key = get_or<std::string>(d, "window_left_open_key", "");
-        dsp.window_left_close_key = get_or<std::string>(d, "window_left_close_key", "");
-        dsp.window_right_open_key = get_or<std::string>(d, "window_right_open_key", "");
-        dsp.window_right_close_key = get_or<std::string>(d, "window_right_close_key", "");
-        dsp.camera_keys.clear();
-        if (d.contains("camera_keys") && d["camera_keys"].is_object())
-        {
-            for (auto cit = d["camera_keys"].begin(); cit != d["camera_keys"].end(); ++cit)
-            {
-                if (cit.value().is_string())
-                {
-                    const auto val = common::trim(cit.value().get<std::string>());
-                    if (!val.empty())
-                    {
-                        dsp.camera_keys[common::to_lower(cit.key())] = val;
-                    }
-                }
-            }
-        }
+        dsp.cabin_muffle_hz = std::clamp(get_or<float>(d, "cabin_muffle_hz", 2000.0f), 300.0f, 6000.0f);
+        dsp.open_window_hz = std::clamp(get_or<float>(d, "open_window_hz", 22000.0f), 6000.0f, 22000.0f);
+        dsp.muffle_strength = std::clamp(get_or<float>(d, "muffle_strength", 1.0f), 0.0f, 1.0f);
+        dsp.bass_gain_db = std::clamp(get_or<float>(d, "bass_gain_db", 0.0f), -12.0f, 12.0f);
+        dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 400.0f);
     }
 
     default_banks.clear();
@@ -226,16 +203,7 @@ bool config::save_config() const
         {"open_window_hz", dsp.open_window_hz},
         {"muffle_strength", dsp.muffle_strength},
         {"bass_gain_db", dsp.bass_gain_db},
-        {"low_crossover_hz", dsp.low_crossover_hz},
-        {"window_bass_comp_db", dsp.window_bass_comp_db},
-        {"tin_can_cut_db", dsp.tin_can_cut_db},
-        {"window_open_override", dsp.window_open_override},
-        {"window_toggle_key", dsp.window_toggle_key},
-        {"window_left_open_key", dsp.window_left_open_key},
-        {"window_left_close_key", dsp.window_left_close_key},
-        {"window_right_open_key", dsp.window_right_open_key},
-        {"window_right_close_key", dsp.window_right_close_key},
-        {"camera_keys", dsp.camera_keys}
+        {"low_crossover_hz", dsp.low_crossover_hz}
     };
     j["default_banks"] = default_banks;
 

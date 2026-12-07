@@ -43,25 +43,16 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
         "interior": 0.80,
         "warnings": 0.80,
         "navigation": 0.80,
-        "environment": 0.45,
+        "environment": 0.60,
     },
     "dsp": {
         "enabled": False,
         "camera_tracking": False,
-        "cabin_muffle_hz": 1200.0,
-        "open_window_hz": 18000.0,
-        "muffle_strength": 0.80,
+        "cabin_muffle_hz": 2000.0,
+        "open_window_hz": 22000.0,
+        "muffle_strength": 1.00,
         "bass_gain_db": 0.0,
         "low_crossover_hz": 180.0,
-        "window_bass_comp_db": 3.5,
-        "tin_can_cut_db": 4.5,
-        "window_open_override": -1.0,
-        "window_toggle_key": "",
-        "window_left_open_key": "",
-        "window_left_close_key": "",
-        "window_right_open_key": "",
-        "window_right_close_key": "",
-        "camera_keys": {},
     },
     "default_banks": [],
     "truck_profiles": {},
@@ -131,9 +122,9 @@ def extract_tuning_snapshot(plugin_config: dict[str, Any], revision: int = 1) ->
         "dsp": {
             "enabled": bool(dsp.get("enabled", False)),
             "camera_tracking": bool(dsp.get("camera_tracking", False)),
-            "cabin_muffle_hz": round(float(dsp.get("cabin_muffle_hz", 1200.0)), 0),
-            "open_window_hz": round(float(dsp.get("open_window_hz", 18000.0)), 0),
-            "muffle_strength": round(float(dsp.get("muffle_strength", 0.80)), 2),
+            "cabin_muffle_hz": round(float(dsp.get("cabin_muffle_hz", 2000.0)), 0),
+            "open_window_hz": round(float(dsp.get("open_window_hz", 22000.0)), 0),
+            "muffle_strength": round(float(dsp.get("muffle_strength", 1.00)), 2),
             "bass_gain_db": round(float(dsp.get("bass_gain_db", 0.0)) * 2.0) / 2.0,
             "low_crossover_hz": round(float(dsp.get("low_crossover_hz", 180.0)), 0),
         },
@@ -261,13 +252,19 @@ def load_plugin_config(plugin_data_dir: Path | None) -> dict[str, Any]:
         if isinstance(raw, dict):
             merged = _deep_merge(DEFAULT_PLUGIN_CONFIG, raw)
             dsp = merged.setdefault("dsp", {})
-            # Auto-heal corrupt '??' keys captured on non-Latin keyboard layouts & stuck preview overrides
-            for k in ("window_toggle_key", "window_left_open_key", "window_left_close_key",
-                      "window_right_open_key", "window_right_close_key"):
-                if str(dsp.get(k, "")).strip() == "??":
-                    dsp[k] = ""
-            if float(dsp.get("window_open_override", -1.0)) >= 0.0:
-                dsp["window_open_override"] = -1.0
+            # Strip legacy window/camera keybind fields from older configs
+            for legacy_k in (
+                "window_toggle_key",
+                "window_left_open_key",
+                "window_left_close_key",
+                "window_right_open_key",
+                "window_right_close_key",
+                "camera_keys",
+                "window_open_override",
+                "window_bass_comp_db",
+                "tin_can_cut_db",
+            ):
+                dsp.pop(legacy_k, None)
             return merged
     except Exception as exc:
         logger.warning("Failed reading config.json: %s", exc)
@@ -275,14 +272,35 @@ def load_plugin_config(plugin_data_dir: Path | None) -> dict[str, Any]:
 
 
 def save_plugin_config(plugin_data_dir: Path | None, config_data: dict[str, Any]) -> bool:
+    # Always push live DSP & volume sliders to C++ immediately via Shared Memory (0 ms latency!)
+    try:
+        from manager.core.shared_acoustics import push_live_control
+
+        push_live_control(config_data)
+    except Exception:
+        pass
+
     if not plugin_data_dir:
         return False
     try:
         plugin_data_dir.mkdir(parents=True, exist_ok=True)
         cfg_path = plugin_data_dir / "config.json"
+        payload = json.dumps(config_data, indent=4, ensure_ascii=False)
         tmp = cfg_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(config_data, indent=4, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(cfg_path)
+        tmp.write_text(payload, encoding="utf-8")
+
+        # Windows-safe atomic replace with brief retry in case ETS2 DLL holds config.json open for a millisecond
+        replaced = False
+        for attempt in range(5):
+            try:
+                tmp.replace(cfg_path)
+                replaced = True
+                break
+            except PermissionError:
+                time.sleep(0.015 * (attempt + 1))
+        if not replaced:
+            cfg_path.write_text(payload, encoding="utf-8")
+            tmp.unlink(missing_ok=True)
 
         # Also maintain selected.bank.txt for backward compatibility & hot-reload trigger
         selected_path = plugin_data_dir / "selected.bank.txt"

@@ -172,17 +172,21 @@ public:
     bool is_available() const { return sound_system_ptr_ != 0; }
     uintptr_t sound_system_rva() const { return (sound_system_ptr_ > game_base_) ? (sound_system_ptr_ - game_base_) : 0; }
 
-    bool read_sound_state(scs_sound_state_t& out) const
+    bool read_sound_state(scs_sound_state_t& out)
     {
         out = scs_sound_state_t{};
+        if (sound_system_ptr_ == 0 && !scanned_)
+        {
+            scan_sound_system();
+        }
         if (sound_system_ptr_ == 0) return false;
         if (!is_readable_memory(sound_system_ptr_, sizeof(uintptr_t))) return false;
 
         const uintptr_t lib_ptr = *reinterpret_cast<const uintptr_t*>(sound_system_ptr_);
         if (lib_ptr == 0 || !is_readable_memory(lib_ptr, 0x180)) return false;
 
-        // Read-only validated offsets inside sound_library_t (ETS2/ATS x64):
-        //   +0x0144: uint32_t state (1 = active, 2 = off)
+        // Read-only validated offsets inside sound_library_t (ETS2/ATS x64, matches dariowouters/ts-fmod-plugin 1.50-1.62+):
+        //   +0x0144: uint32_t state (1 = on, 2 = off)
         //   +0x0148: uint8_t  interior_camera (1 = Cabin #1, 0 = Exterior cam)
         //   +0x0149: uint8_t  is_camera_inside (1 = Inside cab, 0 = Outside / leaning out)
         //   +0x014C: float    camera_rotation_in_cabin
@@ -197,8 +201,8 @@ public:
         const float wnd_l = *reinterpret_cast<const float*>(lib_ptr + 0x0170);
         const float wnd_r = *reinterpret_cast<const float*>(lib_ptr + 0x0174);
 
-        // Strict sanity validation so shifted offsets on future game versions are rejected cleanly
-        if (state != 1u && state != 2u) return false;
+        // Sanity validation so shifted offsets on future game versions are rejected safely without crashing
+        if (state > 4u) return false;
         if (int_cam > 1u || cam_in > 1u) return false;
         if (!std::isfinite(cab_out) || cab_out < -0.05f || cab_out > 1.05f) return false;
         if (!std::isfinite(wnd_l) || wnd_l < -0.05f || wnd_l > 1.05f) return false;

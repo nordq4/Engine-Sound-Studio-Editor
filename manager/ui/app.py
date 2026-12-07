@@ -28,7 +28,7 @@ from manager.core.i18n import I18nManager
 from manager.core.paths import get_assets_dir, has_admin_key
 from manager.core.process_monitor import GameProcessMonitor
 from manager.core.remote_data import RemoteDataService
-from manager.core.shared_acoustics import read_shared_acoustics
+from manager.core.shared_acoustics import close_live_control, push_live_control, read_shared_acoustics
 from manager.core.tray_manager import SystemTrayManager, show_windows_toast
 from manager.ui import palette as P
 from manager.ui.modals import AdminMenuModal, GuidWizardModal
@@ -637,6 +637,7 @@ class TSSoundStudioApp(_BaseWindow):
             self.reload_active_game_state()
         else:
             self.refresh_sidebar_status()
+        push_live_control(self.plugin_config)
 
         # Windows bottom-right Toast notification on every new game launch
         toasts_on = bool(self.settings.data.get("notifications_enabled", True))
@@ -837,6 +838,7 @@ class TSSoundStudioApp(_BaseWindow):
     def quit_app(self) -> None:
         self.monitor.stop()
         self.tray.stop()
+        close_live_control()
         try:
             self.destroy()
         except Exception:

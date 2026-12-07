@@ -71,17 +71,19 @@ class fmod_manager
     float smooth_openness_ = 0.0f;     // ~150ms smoothed openness for click-free LPF & gain transitions
     float smooth_interior_gain_ = 1.0f;
     float smooth_pan_ = 0.0f;
-    float current_cutoff_hz_ = 20000.0f;
+    float current_cutoff_hz_ = 22000.0f;
     bool lpf_bypassed_ = true;
     float wnd_left_ = 0.0f;
     float wnd_right_ = 0.0f;
+    float mem_cabin_out_ = 0.0f;
     bool engine_running_active_ = false;
     float last_rpm_ = 0.0f;
     float last_load_ = 0.0f;
     float last_turbo_ = 0.0f;
 
-    // Lock-free Windows Shared Memory publisher for Python UI live readout (display-only)
+    // Bidirectional lock-free Windows Shared Memory: C++->Python acoustics status & Python->C++ live DSP sliders
     shared_acoustics_writer shared_acoustics_;
+    shared_control_reader shared_control_;
 
     // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
     std::string current_truck_id_;
@@ -107,12 +109,14 @@ class fmod_manager
     void refresh_audio_drivers();
     void apply_audio_device();
     void register_standard_scs_buses();
+    void lock_raw_fmod_global_params();
     void setup_dsp_chain();
     void attach_cabin_muffle_dsp();
     void release_dsp_chain();
     void sanitize_master_bank_dsps(bool lock_buses = false);
     void apply_3d_source_positions();
     void update_3d_listener();
+    void poll_live_control_shm();
     void publish_shared_acoustics(bool connected = true);
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;

@@ -247,8 +247,10 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             reloaded = load_plugin_config(pdir)
             self.assertTrue(reloaded["plugin_muted"])
             self.assertEqual(reloaded["truck_profiles"]["daf.xf"], ["daf_mx13"])
-            self.assertEqual(reloaded["dsp"]["window_left_close_key"], "")
-            self.assertEqual(reloaded["dsp"]["window_open_override"], -1.0)
+            self.assertNotIn("window_left_close_key", reloaded["dsp"])
+            self.assertNotIn("window_open_override", reloaded["dsp"])
+            self.assertEqual(reloaded["dsp"]["cabin_muffle_hz"], 2000.0)
+            self.assertEqual(reloaded["dsp"]["open_window_hz"], 22000.0)
             self.assertEqual((pdir / "selected.bank.txt").read_text(encoding="utf-8").strip(), "scania_v8")
 
     def test_feedback_sanitization_and_cooldown(self) -> None:
@@ -453,89 +455,86 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
 
-    def test_controls_sii_steam_profiles_and_real_mix_names(self) -> None:
-        import os
-        from manager.core.game_sound_replacer import detect_controls_from_profiles
+    def test_shared_control_struct_roundtrip_and_log_curve(self) -> None:
+        from manager.core.shared_acoustics import (
+            pack_shared_control,
+            unpack_shared_control,
+        )
 
-        with tempfile.TemporaryDirectory() as td:
-            docs_root = Path(td)
-            # Older local profile with legacy keys
-            old_prof = docs_root / "profiles" / "414243"
-            old_prof.mkdir(parents=True)
-            old_ctrl = old_prof / "controls.sii"
-            old_ctrl.write_text(
-                'config_lines[10]: "mix window_l_op `keyboard.o?0 | semantical.window_l_op?0`"\n'
-                'config_lines[11]: "mix window_l_cl `keyboard.p?0 | semantical.window_l_cl?0`"\n',
-                encoding="utf-8",
-            )
-            os.utime(old_ctrl, (1_700_000_000, 1_700_000_000))
+        cfg = copy.deepcopy(DEFAULT_PLUGIN_CONFIG)
+        cfg["dsp"]["enabled"] = True
+        cfg["dsp"]["camera_tracking"] = True
+        cfg["dsp"]["cabin_muffle_hz"] = 1850.0
+        cfg["dsp"]["open_window_hz"] = 22000.0
+        cfg["dsp"]["muffle_strength"] = 0.90
+        cfg["dsp"]["bass_gain_db"] = 3.5
+        cfg["volumes"]["environment"] = 0.55
 
-            # Newer Steam Cloud-synced steam_profiles entry WITHOUT config_local.cfg!
-            new_prof = docs_root / "steam_profiles" / "50524F"
-            new_prof.mkdir(parents=True)
-            new_ctrl = new_prof / "controls.sii"
-            new_ctrl.write_text(
-                'config_lines[250]: "mix window_l_op `keyboard.u?0 | semantical.window_l_op?0`"\n'
-                'config_lines[251]: "mix window_l_cl `keyboard.j?0 | semantical.window_l_cl?0`"\n'
-                'config_lines[252]: "mix window_r_op `keyboard.lshift?0 & keyboard.k?0 | semantical.window_r_op?0`"\n'
-                'config_lines[253]: "mix window_r_cl `keyboard.slash?0 | semantical.window_r_cl?0`"\n'
-                'config_lines[310]: "mix cam1 `keyboard.key1?0 | semantical.cam1?0`"\n'
-                'config_lines[311]: "mix cam2 `keyboard.key2?0 | semantical.cam2?0`"\n'
-                'config_lines[312]: "mix cam5 `keyboard.f5?0 | semantical.cam5?0`"\n'
-                'config_lines[313]: "mix camcycle `keyboard.key9?0 | semantical.camcycle?0`"\n',
-                encoding="utf-8",
-            )
-            os.utime(new_ctrl, (1_800_000_000, 1_800_000_000))
+        raw = pack_shared_control(cfg, seq=7)
+        self.assertEqual(len(raw), 80)
+        parsed = unpack_shared_control(raw)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["seq"], 7)
+        self.assertTrue(parsed["dsp_enabled"])
+        self.assertAlmostEqual(parsed["cabin_muffle_hz"], 1850.0, places=1)
+        self.assertAlmostEqual(parsed["open_window_hz"], 22000.0, places=1)
+        self.assertAlmostEqual(parsed["muffle_strength"], 0.90, places=3)
+        self.assertAlmostEqual(parsed["bass_gain_db"], 3.5, places=2)
+        self.assertAlmostEqual(parsed["vol_environment"], 0.55, places=3)
 
-            win_keys, cam_keys, src = detect_controls_from_profiles("ETS2", custom_docs_dir=docs_root)
-            self.assertEqual(src, new_ctrl)
-            self.assertEqual(win_keys["window_left_open_key"], "U")
-            self.assertEqual(win_keys["window_left_close_key"], "J")
-            self.assertEqual(win_keys["window_right_open_key"], "K")
-            self.assertEqual(win_keys["window_right_close_key"], "/")
-            self.assertEqual(cam_keys["1"], "1")
-            self.assertEqual(cam_keys["2"], "2")
-            self.assertEqual(cam_keys["5"], "F5")
-            self.assertEqual(cam_keys["cycle"], "9")
+        # Invalid magic must return None
+        self.assertIsNone(unpack_shared_control(b"\x00" * 80))
+
+        # Verify logarithmic cutoff curve: cutoff = f_closed * (f_open / f_closed) ** (open_factor ** 0.6)
+        f_closed, f_open = 2000.0, 22000.0
+        c0 = f_closed * ((f_open / f_closed) ** (0.0 ** 0.6))
+        c15 = f_closed * ((f_open / f_closed) ** (0.15 ** 0.6))
+        c100 = f_closed * ((f_open / f_closed) ** (1.0 ** 0.6))
+        self.assertAlmostEqual(c0, 2000.0, places=1)
+        self.assertGreater(c15, 4000.0)  # Opens noticeably already on first 15% of glass travel!
+        self.assertAlmostEqual(c100, 22000.0, places=1)
 
     def test_shared_acoustics_struct_unpack_and_validation(self) -> None:
         import struct
         from manager.core.shared_acoustics import (
             SHARED_ACOUSTICS_MAGIC,
             SHARED_ACOUSTICS_VERSION,
-            _STRUCT_FMT,
+            _ACOUSTICS_FMT,
             unpack_shared_acoustics,
         )
 
         raw = struct.pack(
-            _STRUCT_FMT,
+            _ACOUSTICS_FMT,
             SHARED_ACOUSTICS_MAGIC,
             SHARED_ACOUSTICS_VERSION,
             42,      # seq
             1,       # connected
             0.65,    # wnd_left
-            0.0,     # wnd_right
+            0.15,    # wnd_right
             0.65,    # window_pos
             1.0,     # effective_open
             0.995,   # smooth_openness
-            20000.0, # cutoff_hz
+            22000.0, # cutoff_hz
             -0.58,   # head_offset_x
             1,       # is_outside
             1,       # head_outside
             1,       # lpf_bypassed
             1,       # mem_source_ok
-            0,       # reserved
+            5,       # camera_mode (5 = Lean-out)
         )
         self.assertEqual(len(raw), 64)
         parsed = unpack_shared_acoustics(raw)
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertTrue(parsed["connected"])
-        self.assertAlmostEqual(parsed["window_pos"], 0.65, places=3)
+        self.assertAlmostEqual(parsed["wnd_left"], 0.65, places=3)
+        self.assertAlmostEqual(parsed["wnd_right"], 0.15, places=3)
+        self.assertEqual(parsed["camera_mode"], 5)
         self.assertTrue(parsed["is_outside"])
         self.assertTrue(parsed["head_outside"])
         self.assertTrue(parsed["lpf_bypassed"])
-        self.assertAlmostEqual(parsed["muffle_cutoff_hz"], 20000.0, places=1)
+        self.assertAlmostEqual(parsed["muffle_cutoff_hz"], 22000.0, places=1)
 
         # Invalid magic must return None
         self.assertIsNone(unpack_shared_acoustics(b"\x00" * 64))

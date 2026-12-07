@@ -1,6 +1,6 @@
-// dllmain.cpp : Pure Official SCS Telemetry SDK entry point for TS-Sound-Studio
+// dllmain.cpp : SCS Telemetry SDK + read-only sound_library_t acoustics entry point for TS-Sound-Studio
 // Fork of ts-fmod-plugin (MIT License, Copyright (c) 2020 dariowouters)
-// Multiplayer-safe: NO memory reading/writing, NO signature scanning, NO DirectX/overlay hooks.
+// Zero window/camera keyboard hooks or controls.sii parsing: reads wnd_left, wnd_right & cabin_out directly from game memory.
 
 #include "pch.h"
 #include "sdk_stores.h"

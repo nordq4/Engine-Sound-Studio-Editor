@@ -17,29 +17,18 @@ struct volume_settings_t
     float interior = 0.80f;
     float warnings = 0.80f;
     float navigation = 0.80f;
-    float environment = 0.45f;
+    float environment = 0.60f; // -4.4 dB soft closed-cabin exterior volume
 };
 
 struct dsp_settings_t
 {
     bool enabled = false;
     bool camera_tracking = false;
-    float cabin_muffle_hz = 750.0f;
-    float open_window_hz = 18000.0f;
-    float muffle_strength = 0.80f;
+    float cabin_muffle_hz = 2000.0f;
+    float open_window_hz = 22000.0f;
+    float muffle_strength = 1.0f;
     float bass_gain_db = 0.0f;
     float low_crossover_hz = 180.0f;
-    float window_bass_comp_db = 3.5f;
-    float tin_can_cut_db = 4.5f;
-    // -1.0 means automatic tracking via window/camera keys; 0.0..1.0 forces a fixed window openness level
-    float window_open_override = -1.0f;
-    std::string window_toggle_key;
-    std::string window_left_open_key;
-    std::string window_left_close_key;
-    std::string window_right_open_key;
-    std::string window_right_close_key;
-    // Optional custom camera keybinds read from controls.sii ("0".."8", "cycle")
-    std::unordered_map<std::string, std::string> camera_keys;
 };
 
 class config
