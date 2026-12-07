@@ -7,15 +7,19 @@ using json = nlohmann::json;
 
 namespace
 {
-    // Standard SCS event defaults per logical slot
+    // Standard SCS + Max2712 + Slav Jerry + Kriechbaum event defaults per logical slot
     const std::unordered_map<std::string, std::vector<std::string>>& get_default_slot_candidates()
     {
         static const std::unordered_map<std::string, std::vector<std::string>> table = {
-            {"engine", {"engine/engine", "engine"}},
-            {"exhaust", {"engine/exhaust", "exhaust"}},
-            {"turbo", {"engine/turbo", "turbo"}},
-            {"start_bad", {"engine/start_bad", "start_bad"}},
-            {"air_brake", {"interior/air_brake", "effects/air_brake", "brake/air_brake"}},
+            {"engine", {"engine/engine", "engine", "engine1/engine"}},
+            {"exhaust", {"engine/exhaust", "exhaust", "engine1/exhaust"}},
+            {"turbo", {"engine/turbo", "turbo", "engine1/turbo"}},
+            {"start_bad", {"engine/start_bad", "start_bad", "engine1/start_bad"}},
+            {"air_brake", {"effects/air_brake", "interior/air_brake", "brake/air_brake"}},
+            {"air_cutoff", {"effects/air_cutoff", "effects/air_cutoff_01", "interior/air_cutoff"}},
+            {"air_gear", {"effects/air_gear", "effects/gear_air", "interior/air_gear"}},
+            {"lift_axle", {"effects/lift_axle", "interior/stick_liftaxle"}},
+            {"retarder", {"retarder/retarder", "effects/retarder"}},
             {"air_warning", {"interior/air_warning", "warnings/air_warning"}},
             {"park_brake", {"interior/stick_park_brake", "interior/park_brake"}},
             {"park_brake_off", {"interior/stick_park_brake_off", "interior/park_brake_off"}},
@@ -31,10 +35,14 @@ namespace
             {"stick_light_horn", {"interior/stick_light_horn"}},
             {"window_move", {"interior/window_move"}},
             {"window_click", {"interior/window_click"}},
-            {"horn", {"horn/horn", "interior/horn"}},
-            {"air_horn", {"horn/air_horn"}},
-            {"reverse", {"effects/reverse", "exterior/reverse"}},
-            {"warning_generic", {"interior/warning", "warnings/warning"}}
+            {"keys_start", {"interior/keys_start", "interior/keys_start_2", "interior/start_beep"}},
+            {"keys_stop", {"interior/keys_stop"}},
+            {"wipers_up", {"interior/wipers_up"}},
+            {"wipers_down", {"interior/wipers_down"}},
+            {"horn", {"horn/horn_01", "horn/horn", "interior/horn"}},
+            {"air_horn", {"horn/air_horn", "horn/air_horn_01"}},
+            {"reverse", {"effects/reverse", "effects/reverse_01", "exterior/reverse"}},
+            {"warning_generic", {"interior/warning_tone", "interior/light_warn", "interior/warning", "warnings/warning"}}
         };
         return table;
     }
@@ -45,9 +53,24 @@ namespace
         static const std::unordered_map<std::string, std::vector<std::string>> heuristics = {
             {"engine", {"engine/engine_", "engine_dc", "engine_v8", "engine_d", "engine/motor", "/engine"}},
             {"exhaust", {"engine/exhaust_", "exhaust_v8", "exhaust_straight", "/exhaust"}},
-            {"turbo", {"engine/turbo_", "turbo_custom", "turbo_whistle", "/turbo"}}
+            {"turbo", {"engine/turbo_", "turbo_custom", "turbo_whistle", "/turbo"}},
+            {"start_bad", {"/start_bad", "start_bad"}}
         };
         return heuristics;
+    }
+
+    bool is_effects_only_bank_name(const std::string& bank_name)
+    {
+        const std::string low = common::to_lower(bank_name);
+        static const char* kTokens[] = {
+            "_effects", "effects_", "_effect", "_fx", "interior", "cabin",
+            "airbrake", "air_brake", "_brake", "_horn", "sound_fixes", "soundfixes"
+        };
+        for (const char* tok : kTokens)
+        {
+            if (low.find(tok) != std::string::npos) return true;
+        }
+        return false;
     }
 }
 
@@ -94,18 +117,21 @@ bool fmod_manager::match_event_target(const std::string& target,
     const std::string norm_target = normalize_event_path(target);
     if (norm_target.empty()) return false;
 
-    // 1. Exact path match
-    if (bank_events.find(norm_target) != bank_events.end())
+    // 1. Exact path match (never match AI remote/* events)
+    const auto exact_it = bank_events.find(norm_target);
+    if (exact_it != bank_events.end() && !common::is_remote_event(common::to_lower(exact_it->first)))
     {
         out_matched_key = norm_target;
         return true;
     }
 
-    // 2. Case-insensitive full path or leaf name match (e.g. "engine_dc16" -> "engine/engine_dc16")
+    // 2. Case-insensitive full path or leaf name match (skip remote/* AI events!)
     const std::string lower_target = common::to_lower(norm_target);
     for (const auto& [ev_path, _guid] : bank_events)
     {
         const std::string lower_ev = common::to_lower(ev_path);
+        if (common::is_remote_event(lower_ev)) continue;
+
         if (lower_ev == lower_target)
         {
             out_matched_key = ev_path;
@@ -569,14 +595,14 @@ void fmod_manager::update_dsp_parameters()
     const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
     const float muffle = 1.0f - openness; // 1.0 = closed cabin, 0.0 = open window or exterior camera
 
-    // 1. Optional Master Bass Boost EQ (12dB/oct; completely bypassed when flat)
+    // 1. Optional Master Bass Boost EQ (12dB/oct; works whenever bass_gain_db != 0, 100% bypassed when 0.0 dB)
     if (dsp_three_eq_ != nullptr)
     {
         const float low_gain = std::clamp(d.bass_gain_db, -12.0f, 12.0f);
         const bool is_flat = (std::fabs(low_gain) < 0.05f);
 
-        dsp_three_eq_->setBypass(!d.enabled || is_flat);
-        if (d.enabled && !is_flat)
+        dsp_three_eq_->setBypass(is_flat);
+        if (!is_flat)
         {
             dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_LOWGAIN, low_gain);
             dsp_three_eq_->setParameterFloat(FMOD_DSP_THREE_EQ_MIDGAIN, 0.0f);
@@ -619,8 +645,8 @@ void fmod_manager::update_dsp_parameters()
         dsp_cabin_muffle_->setBypass(!active);
         if (active)
         {
-            const float high_damp_db = -12.0f * eff_muffle + dist_high_damp_db * openness;
-            const float warm_low_db = 2.5f * eff_muffle;
+            const float high_damp_db = -14.0f * eff_muffle + dist_high_damp_db * openness;
+            const float warm_low_db = 2.0f * eff_muffle;
 
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, cutoff_hz);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, high_damp_db);
@@ -650,17 +676,13 @@ void fmod_manager::update_acoustics(const float dt)
     {
         target_openness = 1.0f;
     }
-    else if (config->dsp.window_open_override >= 0.0f)
-    {
-        target_openness = std::clamp(config->dsp.window_open_override, 0.0f, 1.0f);
-    }
     else
     {
         target_openness = std::clamp(current_window_open_, 0.0f, 1.0f);
     }
 
     // Smooth single-path transition (~0.25s full 0->1 or 1->0 morph — no clicks, no dual-layer overlap)
-    constexpr float morph_rate = 4.0f;
+    constexpr float morph_rate = 4.5f;
     const float open_step = std::clamp(dt, 0.001f, 0.1f) * morph_rate;
     const float prev_open = smooth_openness_;
     if (smooth_openness_ < target_openness)
@@ -721,6 +743,123 @@ void fmod_manager::update_acoustics(const float dt)
     }
 }
 
+void fmod_manager::auto_detect_window_keys_from_scs()
+{
+    // Read-only scan of the user's most recently modified ETS2/ATS controls.sii so window muffling
+    // knows the exact window keys automatically without manual setup (100% MP-safe).
+    const std::string game_folder = (common::to_lower(game_id_) == "ats")
+                                        ? "American Truck Simulator"
+                                        : "Euro Truck Simulator 2";
+
+    std::vector<fs::path> doc_roots;
+    if (const char* up = std::getenv("USERPROFILE"))
+    {
+        doc_roots.emplace_back(fs::path(up) / "Documents" / game_folder);
+        doc_roots.emplace_back(fs::path(up) / "OneDrive" / "Documents" / game_folder);
+    }
+    if (const char* od = std::getenv("OneDrive"))
+    {
+        doc_roots.emplace_back(fs::path(od) / "Documents" / game_folder);
+    }
+
+    std::vector<std::pair<fs::file_time_type, fs::path>> ctrl_files;
+    std::error_code ec;
+    for (const auto& root : doc_roots)
+    {
+        for (const char* sub : {"profiles", "steam_profiles"})
+        {
+            const fs::path pdir = root / sub;
+            if (!fs::exists(pdir, ec)) continue;
+            for (const auto& entry : fs::directory_iterator(pdir, ec))
+            {
+                if (!entry.is_directory(ec)) continue;
+                const fs::path ctrl = entry.path() / "controls.sii";
+                if (fs::exists(ctrl, ec))
+                {
+                    const auto mt = fs::last_write_time(ctrl, ec);
+                    if (!ec) ctrl_files.emplace_back(mt, ctrl);
+                }
+            }
+        }
+    }
+
+    if (ctrl_files.empty()) return;
+    std::sort(ctrl_files.begin(), ctrl_files.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    static const std::unordered_map<std::string, std::string> scs_to_vk = {
+        {"lbracket", "["}, {"rbracket", "]"}, {"semicolon", ";"}, {"apostrophe", "'"},
+        {"comma", ","}, {"period", "."}, {"slash", "/"}, {"backslash", "\\"},
+        {"minus", "-"}, {"equal", "="}, {"grave", "`"}, {"pgup", "PAGEUP"},
+        {"pgdn", "PAGEDOWN"}, {"home", "HOME"}, {"end", "END"}, {"ins", "INSERT"},
+        {"del", "DELETE"}, {"uarrow", "UP"}, {"darrow", "DOWN"}, {"larrow", "LEFT"},
+        {"rarrow", "RIGHT"}, {"num0", "NUMPAD0"}, {"num1", "NUMPAD1"}, {"num2", "NUMPAD2"},
+        {"num3", "NUMPAD3"}, {"num4", "NUMPAD4"}, {"num5", "NUMPAD5"}, {"num6", "NUMPAD6"},
+        {"num7", "NUMPAD7"}, {"num8", "NUMPAD8"}, {"num9", "NUMPAD9"},
+        {"numplus", "ADD"}, {"numminus", "SUBTRACT"}, {"nummultiply", "MULTIPLY"},
+        {"numdivide", "DIVIDE"}, {"numperiod", "DECIMAL"}
+    };
+
+    auto parse_mix_key = [&](const std::string& line, const char* mix_name) -> std::string {
+        const std::string needle = std::string("mix ") + mix_name + " ";
+        if (line.find(needle) == std::string::npos) return "";
+        const auto kb_pos = line.find("keyboard.");
+        if (kb_pos == std::string::npos) return "";
+        const size_t start = kb_pos + 9;
+        size_t end = start;
+        while (end < line.size() && (std::isalnum(static_cast<unsigned char>(line[end])) || line[end] == '_'))
+        {
+            ++end;
+        }
+        if (end <= start) return "";
+        const std::string raw = common::to_lower(line.substr(start, end - start));
+        const auto it = scs_to_vk.find(raw);
+        return (it != scs_to_vk.end()) ? it->second : common::to_upper(raw);
+    };
+
+    for (const auto& [_mt, ctrl_path] : ctrl_files)
+    {
+        std::ifstream in(ctrl_path);
+        if (!in.is_open()) continue;
+        std::string line;
+        while (std::getline(in, line))
+        {
+            if (auto_win_left_open_.empty()) auto_win_left_open_ = parse_mix_key(line, "win_open_l");
+            if (auto_win_left_close_.empty()) auto_win_left_close_ = parse_mix_key(line, "win_close_l");
+            if (auto_win_right_open_.empty()) auto_win_right_open_ = parse_mix_key(line, "win_open_r");
+            if (auto_win_right_close_.empty()) auto_win_right_close_ = parse_mix_key(line, "win_close_r");
+        }
+        if (!auto_win_left_open_.empty() || !auto_win_left_close_.empty())
+        {
+            std::string msg = "[TS-Sound-Studio] Auto-detected window keys from controls.sii: open='" +
+                              auto_win_left_open_ + "', close='" + auto_win_left_close_ + "'";
+            scs_log_(SCS_LOG_TYPE_message, msg.c_str());
+            break;
+        }
+    }
+}
+
+std::string fmod_manager::get_effective_window_key(const int which) const
+{
+    auto clean_or = [](const std::string& primary, const std::string& fallback) -> std::string {
+        const std::string p = common::trim(primary);
+        if (!p.empty() && p != "??" && common::parse_virtual_key(p) != 0)
+        {
+            return p;
+        }
+        return fallback;
+    };
+    if (config == nullptr) return "";
+    switch (which)
+    {
+        case 0: return clean_or(config->dsp.window_left_open_key, auto_win_left_open_);
+        case 1: return clean_or(config->dsp.window_left_close_key, auto_win_left_close_);
+        case 2: return clean_or(config->dsp.window_right_open_key, auto_win_right_open_);
+        case 3: return clean_or(config->dsp.window_right_close_key, auto_win_right_close_);
+        default: return "";
+    }
+}
+
 bool fmod_manager::init()
 {
     const HRESULT co_res = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -757,6 +896,7 @@ bool fmod_manager::init()
 
     config = std::make_unique<::config>(scs_log_, plugin_files_dir_);
     config->load_config();
+    auto_detect_window_keys_from_scs();
     runtime_muted_ = config->plugin_muted;
     runtime_dimmed_ = config->plugin_dimmed;
 
@@ -952,6 +1092,12 @@ void fmod_manager::load_guids_for_bank(const std::string& bank_name, FMOD::Studi
             }
 
             const std::string ev_name = channel_path.substr(7);
+            const std::string lower_ev = common::to_lower(ev_name);
+            // Never load AI/multiplayer remote/* events into player sound slots
+            if (common::is_remote_event(lower_ev))
+            {
+                continue;
+            }
             bank_events[ev_name] = s_guid;
 
             // Later banks take priority over earlier banks for duplicate event paths
@@ -994,12 +1140,18 @@ void fmod_manager::load_guids_for_bank(const std::string& bank_name, FMOD::Studi
 void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
                                          const std::unordered_map<std::string, std::string>& bank_events)
 {
-    // 1. Explicit custom event_mapping from config.json for this bank (e.g. Max2712 engine_dc16, exhaust_v8, turbo_custom)
+    const bool effects_only = is_effects_only_bank_name(bank_name);
+    auto is_engine_slot = [](const std::string& slot) {
+        return slot == "engine" || slot == "exhaust" || slot == "turbo" || slot == "start_bad";
+    };
+
+    // 1. Explicit custom event_mapping from config.json for this bank
     if (config != nullptr)
     {
         auto apply_map = [&](const std::unordered_map<std::string, std::string>& mapping) {
             for (const auto& [slot, target] : mapping)
             {
+                if (effects_only && is_engine_slot(slot)) continue;
                 std::string matched;
                 if (match_event_target(target, bank_events, matched))
                 {
@@ -1023,10 +1175,11 @@ void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
         }
     }
 
-    // 2. Standard SCS event names (only if not explicitly overridden by this bank's event_mapping)
+    // 2. Standard SCS / Slav Jerry / Kriechbaum event names (only if not explicitly overridden)
     const bool has_explicit_bank_map = (config != nullptr && config->event_mapping.count(bank_name) > 0);
     for (const auto& [slot, candidates] : get_default_slot_candidates())
     {
+        if (effects_only && is_engine_slot(slot)) continue;
         if (has_explicit_bank_map && config->event_mapping.at(bank_name).count(slot) > 0)
         {
             continue;
@@ -1042,7 +1195,21 @@ void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
         }
     }
 
-    // 3. Smart heuristic fallback for non-standard packs when no explicit mapping exists yet
+    // 3. Smart bank-name-aware heuristic fallback for non-standard packs (e.g. Max2712 engine_dc13 / engine_dc16)
+    if (effects_only) return;
+
+    const std::string lower_bank = common::to_lower(bank_name);
+    std::string preferred_prefix;
+    if (lower_bank.find("v8") != std::string::npos || lower_bank.find("dc16") != std::string::npos)
+    {
+        preferred_prefix = "dc16";
+    }
+    else if (lower_bank.find("dc13") != std::string::npos || lower_bank.find("410") != std::string::npos ||
+             lower_bank.find("450") != std::string::npos || lower_bank.find("eu6") != std::string::npos)
+    {
+        preferred_prefix = "dc13";
+    }
+
     for (const auto& [slot, tokens] : get_heuristic_slot_tokens())
     {
         if (has_explicit_bank_map && config->event_mapping.at(bank_name).count(slot) > 0)
@@ -1062,9 +1229,21 @@ void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
         }
         if (standard_found) continue;
 
+        std::string fallback_hit;
+        std::string preferred_hit;
         for (const auto& [ev_path, _guid] : bank_events)
         {
             const std::string lower_ev = common::to_lower(ev_path);
+            if (common::is_remote_event(lower_ev)) continue;
+
+            // Avoid mapping "exhaust" / "turbo" / "start_bad" into "engine" slot
+            if (slot == "engine" && (lower_ev.find("exhaust") != std::string::npos ||
+                                     lower_ev.find("turbo") != std::string::npos ||
+                                     lower_ev.find("start_bad") != std::string::npos))
+            {
+                continue;
+            }
+
             bool hit = false;
             for (const auto& tok : tokens)
             {
@@ -1076,11 +1255,24 @@ void fmod_manager::resolve_slot_for_bank(const std::string& bank_name,
             }
             if (hit)
             {
-                logical_slot_map_[slot] = ev_path;
-                std::string msg = "[TS-Sound-Studio] Auto-detected non-standard slot '" + slot + "' -> '" + ev_path + "'";
-                scs_log_(SCS_LOG_TYPE_message, msg.c_str());
-                break;
+                if (!preferred_prefix.empty() && lower_ev.find(preferred_prefix) != std::string::npos)
+                {
+                    preferred_hit = ev_path;
+                    break;
+                }
+                if (fallback_hit.empty())
+                {
+                    fallback_hit = ev_path;
+                }
             }
+        }
+
+        const std::string chosen = !preferred_hit.empty() ? preferred_hit : fallback_hit;
+        if (!chosen.empty())
+        {
+            logical_slot_map_[slot] = chosen;
+            std::string msg = "[TS-Sound-Studio] Auto-detected non-standard slot '" + slot + "' -> '" + chosen + "' (bank: " + bank_name + ")";
+            scs_log_(SCS_LOG_TYPE_message, msg.c_str());
         }
     }
 }
@@ -1089,7 +1281,21 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
 {
     if (system_ == nullptr) return false;
 
-    for (const auto& bank_name : bank_names)
+    // Auto-layer: load engine/full banks FIRST, then dedicated effects-only banks SECOND
+    // so an Engine pack (e.g. scania_2016) + Effects pack (e.g. scania_ng_effects / 6series_effects)
+    // ALWAYS work together seamlessly regardless of toggle order!
+    std::vector<std::string> ordered;
+    ordered.reserve(bank_names.size());
+    for (const auto& b : bank_names)
+    {
+        if (!is_effects_only_bank_name(b)) ordered.push_back(b);
+    }
+    for (const auto& b : bank_names)
+    {
+        if (is_effects_only_bank_name(b)) ordered.push_back(b);
+    }
+
+    for (const auto& bank_name : ordered)
     {
         const fs::path bank_path = plugin_files_dir_ / (bank_name + ".bank");
         if (!fs::exists(bank_path))
@@ -1121,8 +1327,6 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
     apply_3d_source_positions();
 
     // Force single clean direct exterior bus path in master.bank (cabin_out=1.0, window returns muted).
-    // This completely prevents master.bank from layering parallel window return buses on top of each other
-    // or adding unconfigured tin-can cabin reverb. Our smooth Butterworth DSP handles cabin muffling cleanly.
     set_global_parameter("cabin_out", 1.0f);
     set_global_parameter("cabin_type", 0.0f);
     set_global_parameter("surr_type", 0.0f);
@@ -1145,15 +1349,21 @@ void fmod_manager::reload_banks_for_current_truck()
     active_profile_key_ = profile_key;
     load_bank_list(banks);
 
-    // If engine is currently running, restart engine/exhaust/turbo events seamlessly after hot-reload
+    // If engine is currently running, restart engine/exhaust/turbo seamlessly with live RPM/load/turbo
     if (engine_running_active_)
     {
+        set_slot_parameter("engine", "rpm", last_rpm_);
+        set_slot_parameter("exhaust", "rpm", last_rpm_);
+        set_slot_parameter("engine", "load", last_load_);
+        set_slot_parameter("exhaust", "load", last_load_);
+        set_slot_parameter("turbo", "turbo", last_turbo_);
         set_slot_parameter("engine", "play", 1.0f);
         set_slot_parameter("exhaust", "play", 1.0f);
         set_slot_parameter("turbo", "play", 1.0f);
         set_slot_state("engine", true);
         set_slot_state("exhaust", true);
         set_slot_state("turbo", true);
+        sanitize_master_bank_dsps(false);
     }
 
     std::string msg = "[TS-Sound-Studio] Active audio profile: '" + active_profile_key_ +
@@ -1168,14 +1378,12 @@ void fmod_manager::apply_category_volumes()
 
     // Single-path exterior volume morph: quieter inside closed cabin (v.environment),
     // smoothly opening to full loud 1.0 when window opens or camera switches outside!
-    // When both cabin acoustics DSP and camera tracking are OFF, leave full raw exterior volume (1.0).
     const bool acoustics_active = (config->dsp.enabled || config->dsp.camera_tracking);
     const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
     const float strength = std::clamp(config->dsp.muffle_strength, 0.0f, 1.0f);
     const float closed_gain = 1.0f - (1.0f - v.environment) * (config->dsp.enabled ? strength : 1.0f);
 
-    // Per-camera acoustic perspective multipliers (100% pure SCS SDK, MP-safe):
-    // Makes Chase Rear, Front Bumper, Roof, Top, Lean-Out Left, Side Wheel & Cinematic sound genuinely distinct!
+    // Per-camera acoustic perspective multipliers (100% pure SCS SDK, MP-safe)
     float cam_ext_mult = 1.0f;
     float cam_eng_mult = 1.0f;
     float cam_exh_mult = 1.0f;
@@ -1284,10 +1492,17 @@ void fmod_manager::apply_category_volumes()
     set_slot_vol("exhaust", has_exh_bus ? 1.0f : exh_vol * ext_gain);
     set_slot_vol("turbo", has_trb_bus ? 1.0f : trb_vol * ext_gain);
 
-    set_slot_vol("air_brake", has_fx_bus ? 1.0f : fx_vol);
-    set_slot_vol("park_brake", has_fx_bus ? 1.0f : fx_vol);
-    set_slot_vol("park_brake_off", has_fx_bus ? 1.0f : fx_vol);
-    set_slot_vol("stick_retarder", has_fx_bus ? 1.0f : fx_vol);
+    const float fx_ev_vol = has_fx_bus ? 1.0f : fx_vol;
+    set_slot_vol("air_brake", fx_ev_vol);
+    set_slot_vol("air_cutoff", fx_ev_vol);
+    set_slot_vol("air_gear", fx_ev_vol);
+    set_slot_vol("lift_axle", fx_ev_vol);
+    set_slot_vol("retarder", fx_ev_vol);
+    set_slot_vol("horn", fx_ev_vol);
+    set_slot_vol("air_horn", fx_ev_vol);
+    set_slot_vol("park_brake", fx_ev_vol);
+    set_slot_vol("park_brake_off", fx_ev_vol);
+    set_slot_vol("stick_retarder", fx_ev_vol);
 
     const float int_ev_vol = has_int_bus ? 1.0f : int_vol_scaled;
     set_slot_vol("blinker_on", int_ev_vol);
@@ -1301,6 +1516,10 @@ void fmod_manager::apply_category_volumes()
     set_slot_vol("stick_light_horn", int_ev_vol);
     set_slot_vol("window_move", int_ev_vol);
     set_slot_vol("window_click", int_ev_vol);
+    set_slot_vol("keys_start", int_ev_vol);
+    set_slot_vol("keys_stop", int_ev_vol);
+    set_slot_vol("wipers_up", int_ev_vol);
+    set_slot_vol("wipers_down", int_ev_vol);
 
     const float warn_ev_vol = has_ui_bus ? 1.0f : v.warnings;
     set_slot_vol("air_warning", warn_ev_vol);
@@ -1575,12 +1794,14 @@ void fmod_manager::capture_file_mtimes()
     if (fs::exists(cfg, ec))
     {
         config_mtime_ = fs::last_write_time(cfg, ec);
+        config_size_ = fs::file_size(cfg, ec);
         has_config_mtime_ = !ec;
     }
     const fs::path sel = plugin_files_dir_ / "selected.bank.txt";
     if (fs::exists(sel, ec))
     {
         selected_banks_mtime_ = fs::last_write_time(sel, ec);
+        selected_size_ = fs::file_size(sel, ec);
         has_selected_mtime_ = !ec;
     }
     const fs::path trig = plugin_files_dir_ / "reload.trigger";
@@ -1600,9 +1821,11 @@ bool fmod_manager::has_files_changed()
     if (fs::exists(cfg, ec))
     {
         const auto t = fs::last_write_time(cfg, ec);
-        if (!ec && (!has_config_mtime_ || t != config_mtime_))
+        const auto sz = fs::file_size(cfg, ec);
+        if (!ec && (!has_config_mtime_ || t != config_mtime_ || sz != config_size_))
         {
             config_mtime_ = t;
+            config_size_ = sz;
             has_config_mtime_ = true;
             changed = true;
         }
@@ -1612,9 +1835,11 @@ bool fmod_manager::has_files_changed()
     if (fs::exists(sel, ec))
     {
         const auto t = fs::last_write_time(sel, ec);
-        if (!ec && (!has_selected_mtime_ || t != selected_banks_mtime_))
+        const auto sz = fs::file_size(sel, ec);
+        if (!ec && (!has_selected_mtime_ || t != selected_banks_mtime_ || sz != selected_size_))
         {
             selected_banks_mtime_ = t;
+            selected_size_ = sz;
             has_selected_mtime_ = true;
             changed = true;
         }
@@ -1638,15 +1863,14 @@ bool fmod_manager::has_files_changed()
 void fmod_manager::check_hot_reload()
 {
     const auto now = std::chrono::steady_clock::now();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_reload_check_).count() < 1000)
+    // Fast 150ms live polling so slider/toggle edits in the desktop app apply almost instantaneously while ETS2 runs!
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_reload_check_).count() < 150)
     {
         return;
     }
     last_reload_check_ = now;
 
     if (!has_files_changed()) return;
-
-    scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Detected config/bank change — hot-reloading...");
 
     const auto prev_mapping = config->event_mapping;
     const bool prev_cfg_muted = config->plugin_muted;
@@ -1664,6 +1888,11 @@ void fmod_manager::check_hot_reload()
             runtime_dimmed_ = config->plugin_dimmed;
         }
 
+        if (auto_win_left_open_.empty() && auto_win_left_close_.empty())
+        {
+            auto_detect_window_keys_from_scs();
+        }
+
         apply_audio_device();
         apply_category_volumes();
         update_dsp_parameters();
@@ -1671,9 +1900,16 @@ void fmod_manager::check_hot_reload()
         std::string next_profile;
         const auto next_banks = resolve_banks_for_truck(next_profile);
         const bool trigger_exists = fs::exists(plugin_files_dir_ / "reload.trigger");
-        if (next_banks != loaded_bank_names_ || next_profile != active_profile_key_ ||
+
+        // Compare bank sets accounting for auto-layering order (engine banks first, effects banks second)
+        std::vector<std::string> ordered_next;
+        for (const auto& b : next_banks) if (!is_effects_only_bank_name(b)) ordered_next.push_back(b);
+        for (const auto& b : next_banks) if (is_effects_only_bank_name(b)) ordered_next.push_back(b);
+
+        if (ordered_next != loaded_bank_names_ || next_profile != active_profile_key_ ||
             config->event_mapping != prev_mapping || trigger_exists)
         {
+            scs_log_(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Hot-reloading sound banks...");
             reload_banks_for_current_truck();
             if (trigger_exists)
             {
@@ -1711,6 +1947,8 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["wnd_left"] = wnd_left_;
     j["wnd_right"] = wnd_right_;
     j["smooth_openness"] = smooth_openness_;
+    j["win_open_key"] = get_effective_window_key(0);
+    j["win_close_key"] = get_effective_window_key(1);
     j["current_driver_index"] = current_driver_index_;
 
     nlohmann::ordered_json dev_arr = nlohmann::ordered_json::array();
@@ -1744,6 +1982,13 @@ void fmod_manager::write_runtime_status(const bool connected)
     status_dirty_ = false;
 }
 
+void fmod_manager::update_telemetry_cache(const float rpm, const float load, const float turbo)
+{
+    last_rpm_ = rpm;
+    last_load_ = load;
+    last_turbo_ = turbo;
+}
+
 void fmod_manager::tick(const float dt, const bool engine_running)
 {
     const bool engine_just_started = engine_running && !engine_running_active_;
@@ -1764,7 +2009,7 @@ void fmod_manager::tick(const float dt, const bool engine_running)
 
     const auto now = std::chrono::steady_clock::now();
     if (status_dirty_ ||
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 1500)
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 350)
     {
         last_status_write_ = now;
         sanitize_master_bank_dsps(false);

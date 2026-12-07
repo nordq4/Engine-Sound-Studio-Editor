@@ -1,14 +1,57 @@
-"""Tab 2: Sound Settings, Coarser Stepped Sliders (0.5 dB / 5% / 100 Hz), Window Binds, Full 9-Language Localization & Pro Mode."""
+"""Tab 2: Clean, Strict Sound Tuning — Simple Window Muffling + Bass in Standard Mode; Full Mixer & Keybinds in Pro Mode."""
 
 from __future__ import annotations
 
 import copy
+import os
 
 import customtkinter as ctk
 
 from manager.core.config_sync import DEFAULT_PLUGIN_CONFIG
 from manager.core.game_sound_replacer import detect_window_keys_from_profiles
 from manager.ui import palette as P
+
+# Hardware Windows Virtual-Key code mapping (works on Russian, English, or ANY keyboard layout — never produces '??'!)
+WIN_VK_TO_NAME: dict[int, str] = {
+    0x08: "BACKSPACE",
+    0x09: "TAB",
+    0x0D: "ENTER",
+    0x1B: "ESC",
+    0x20: "SPACE",
+    0x21: "PAGEUP",
+    0x22: "PAGEDOWN",
+    0x23: "END",
+    0x24: "HOME",
+    0x25: "LEFT",
+    0x26: "UP",
+    0x27: "RIGHT",
+    0x28: "DOWN",
+    0x2D: "INSERT",
+    0x2E: "DELETE",
+    0x6A: "MULTIPLY",
+    0x6B: "ADD",
+    0x6D: "SUBTRACT",
+    0x6E: "DECIMAL",
+    0x6F: "DIVIDE",
+    0xBA: ";",
+    0xBB: "=",
+    0xBC: ",",
+    0xBD: "-",
+    0xBE: ".",
+    0xBF: "/",
+    0xC0: "`",
+    0xDB: "[",
+    0xDC: "\\",
+    0xDD: "]",
+    0xDE: "'",
+}
+for _i in range(10):
+    WIN_VK_TO_NAME[0x30 + _i] = str(_i)
+    WIN_VK_TO_NAME[0x60 + _i] = f"NUMPAD{_i}"
+for _i in range(26):
+    WIN_VK_TO_NAME[0x41 + _i] = chr(ord("A") + _i)
+for _i in range(1, 25):
+    WIN_VK_TO_NAME[0x6F + _i] = f"F{_i}"
 
 TK_KEYSYM_TO_VK_NAME = {
     "Prior": "PAGEUP",
@@ -42,6 +85,19 @@ class TuningTab(ctk.CTkScrollableFrame):
     def _t(self, key: str, **kwargs: object) -> str:
         return self.app.i18n.t(key, **kwargs)
 
+    def _forward_scroll_from_slider(self, event) -> str:
+        """Redirect mouse-wheel over sliders to scroll the page — sliders NEVER move on accidental wheel scroll!"""
+        canvas = getattr(self, "_parent_canvas", None)
+        if canvas is not None:
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-3, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(3, "units")
+            elif getattr(event, "delta", 0):
+                steps = -1 if event.delta > 0 else 1
+                canvas.yview_scroll(steps * 3, "units")
+        return "break"
+
     def _add_slider_row(
         self,
         parent,
@@ -56,7 +112,7 @@ class TuningTab(ctk.CTkScrollableFrame):
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=4)
 
-        lbl = ctk.CTkLabel(row, text="", width=275, anchor="w")
+        lbl = ctk.CTkLabel(row, text="", width=275, anchor="w", text_color=P.TEXT_PRIMARY)
         lbl.pack(side="left")
 
         val_lbl = ctk.CTkLabel(row, text="", width=78, anchor="e", text_color=P.ACCENT_BRIGHT)
@@ -75,16 +131,29 @@ class TuningTab(ctk.CTkScrollableFrame):
                 vl.configure(text=f"{snapped:+.1f} {u}" if u == "dB" else f"{snapped:.1f} {u}")
             self._on_value_changed(k, float(snapped))
 
-        slider_kwargs: dict = {"from_": from_, "to": to, "command": _on_move}
+        slider_kwargs: dict = {
+            "from_": from_,
+            "to": to,
+            "height": 14,
+            "command": _on_move,
+        }
         if num_steps and num_steps > 0:
             slider_kwargs["number_of_steps"] = num_steps
         slider = ctk.CTkSlider(row, **slider_kwargs)
         slider.pack(side="right", fill="x", expand=True, padx=(10, 10))
+
+        # Completely block mouse-wheel from accidentally altering sliders!
+        for widget in (slider, getattr(slider, "_canvas", None)):
+            if widget is not None:
+                widget.bind("<MouseWheel>", self._forward_scroll_from_slider)
+                widget.bind("<Button-4>", self._forward_scroll_from_slider)
+                widget.bind("<Button-5>", self._forward_scroll_from_slider)
+
         self._sliders[key] = (slider, lbl, val_lbl)
 
     def _build_ui(self) -> None:
-        # Top Mode Bar (Pro Mode Toggle)
-        top_mode = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        # Top Mode Bar (Clean title + subtle Pro Mode note + Pro Mode switch)
+        top_mode = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
         top_mode.pack(fill="x", pady=(0, 8))
 
         self._lbl_top_title = ctk.CTkLabel(
@@ -93,7 +162,15 @@ class TuningTab(ctk.CTkScrollableFrame):
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=P.TEXT_PRIMARY,
         )
-        self._lbl_top_title.pack(side="left", padx=14, pady=8)
+        self._lbl_top_title.pack(side="left", padx=(14, 10), pady=8)
+
+        self._lbl_pro_note = ctk.CTkLabel(
+            top_mode,
+            text="Полный микшер и тонкие настройки — в «Режим профи»",
+            font=ctk.CTkFont(size=11),
+            text_color=P.TEXT_MUTED,
+        )
+        self._lbl_pro_note.pack(side="left", pady=8)
 
         self._pro_var = ctk.BooleanVar(value=self.app.is_pro_mode())
         self._sw_pro = ctk.CTkSwitch(
@@ -106,62 +183,93 @@ class TuningTab(ctk.CTkScrollableFrame):
         )
         self._sw_pro.pack(side="right", padx=14, pady=8)
 
-        # 1. Essential Volumes (clean 5% steps)
-        c_basic = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
-        c_basic.pack(fill="x", pady=(0, 10))
-        self._hdr_basic = ctk.CTkLabel(c_basic, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
-        self._hdr_basic.pack(anchor="w", padx=14, pady=(12, 6))
-
-        for k in ("vol_master", "vol_engine", "vol_exhaust", "vol_turbo", "vol_interior", "vol_environment"):
-            self._add_slider_row(c_basic, k, 0.0, 1.5, "%", is_percent=True, step=0.05)
-        ctk.CTkFrame(c_basic, height=6, fg_color="transparent").pack()
-
-        # 2. Hotkeys & Quiet Mode
-        c_hot = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
-        c_hot.pack(fill="x", pady=(0, 10))
-        self._hdr_hotkeys = ctk.CTkLabel(c_hot, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
-        self._hdr_hotkeys.pack(anchor="w", padx=14, pady=(12, 6))
-
-        hk_row = ctk.CTkFrame(c_hot, fg_color="transparent")
-        hk_row.pack(fill="x", padx=14, pady=6)
-
-        self._lbl_hk_mute = ctk.CTkLabel(hk_row, text="")
-        self._lbl_hk_mute.pack(side="left")
-        self._btn_hk_mute = ctk.CTkButton(hk_row, text="F8", width=95, command=lambda: self._begin_capture("mute_hotkey"))
-        self._btn_hk_mute.pack(side="left", padx=(8, 24))
-
-        self._lbl_hk_dim = ctk.CTkLabel(hk_row, text="")
-        self._lbl_hk_dim.pack(side="left")
-        self._btn_hk_dim = ctk.CTkButton(hk_row, text="F9", width=95, command=lambda: self._begin_capture("dim_hotkey"))
-        self._btn_hk_dim.pack(side="left", padx=8)
-
-        self._add_slider_row(c_hot, "dim_percent", 20.0, 80.0, "%", is_percent=False, step_digits=0, step=5.0)
-        ctk.CTkFrame(c_hot, height=6, fg_color="transparent").pack()
-
-        # 3. Cabin Acoustics, Window Muffling & Bass EQ (BOTH switches OFF by default; coarse clean steps!)
-        self._c_dsp = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        # ======================================================================
+        # CARD 1 (ALWAYS VISIBLE): Clean Window & Camera Muffling (Simple ON/OFF)
+        # ======================================================================
+        self._c_dsp = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
         self._c_dsp.pack(fill="x", pady=(0, 10))
-        self._hdr_dsp = ctk.CTkLabel(self._c_dsp, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
+
+        self._hdr_dsp = ctk.CTkLabel(
+            self._c_dsp, text="Муфлинг окон и камер", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT
+        )
         self._hdr_dsp.pack(anchor="w", padx=14, pady=(12, 6))
 
-        # Prominent, immediately eye-catching Window Open/Close Keybinds sub-card
-        win_box = ctk.CTkFrame(
+        # Single clean master switch (OFF by default)
+        self._dsp_enable_var = ctk.BooleanVar(value=False)
+        self._sw_dsp_enable = ctk.CTkSwitch(
             self._c_dsp,
-            fg_color="#1E2B38",
-            border_width=1,
-            border_color=P.ACCENT,
-            corner_radius=8,
+            text="Включить реалистичный муфлинг окон и камер",
+            variable=self._dsp_enable_var,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self._on_dsp_toggle,
         )
-        win_box.pack(fill="x", padx=14, pady=(2, 10))
+        self._sw_dsp_enable.pack(anchor="w", padx=14, pady=(2, 4))
+
+        # Helpful concise hint explaining the window effect (especially helpful while OFF by default)
+        self._lbl_muffle_tip = ctk.CTkLabel(
+            self._c_dsp,
+            text=(
+                "Совет: включите эффект, чтобы в закрытой кабине звук был мягко приглушён, а при открытии окна "
+                "или смене камеры плавно переходил в чистый громкий звук (без «жестянки»). "
+                "Клавиши окон определяются из игры автоматически."
+            ),
+            font=ctk.CTkFont(size=11),
+            text_color=P.TEXT_MUTED,
+            wraplength=760,
+            justify="left",
+            anchor="w",
+        )
+        self._lbl_muffle_tip.pack(fill="x", padx=14, pady=(0, 8))
+
+        # Compact, strict graphite status strip (auto-detected keys + LIVE camera/window/cutoff readout)
+        status_strip = ctk.CTkFrame(
+            self._c_dsp, fg_color=P.BG_SIDEBAR, corner_radius=5, border_width=1, border_color=P.BORDER
+        )
+        status_strip.pack(fill="x", padx=14, pady=(0, 10))
+
+        self._lbl_live_acoustics = ctk.CTkLabel(
+            status_strip,
+            text="",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=P.TEXT_MUTED,
+            anchor="w",
+        )
+        self._lbl_live_acoustics.pack(fill="x", padx=10, pady=6)
+
+        # Essential 3 window-sound sliders (clean, restrained, zero clutter)
+        self._add_slider_row(self._c_dsp, "vol_environment", 0.20, 1.00, "%", is_percent=True, step=0.05)
+        self._add_slider_row(self._c_dsp, "dsp_cabin_muffle_hz", 250.0, 3500.0, "Hz", is_percent=False, step_digits=0, step=50.0)
+        self._add_slider_row(self._c_dsp, "dsp_open_window_hz", 6000.0, 20000.0, "Hz", is_percent=False, step_digits=0, step=500.0)
+
+        # Pro-only window fine controls & manual keybinds (hidden in Standard Mode!)
+        self._pro_dsp_frame = ctk.CTkFrame(self._c_dsp, fg_color="transparent")
+
+        self._cam_track_var = ctk.BooleanVar(value=False)
+        self._sw_cam_track = ctk.CTkSwitch(
+            self._pro_dsp_frame,
+            text="",
+            variable=self._cam_track_var,
+            command=self._on_cam_track_toggle,
+        )
+        self._sw_cam_track.pack(anchor="w", padx=14, pady=(8, 4))
+
+        self._add_slider_row(self._pro_dsp_frame, "dsp_muffle_strength", 0.0, 1.0, "%", is_percent=True, step=0.05)
+
+        # Manual Window Keybinds box (strict graphite, Pro Mode only since keys are auto-read from controls.sii)
+        win_box = ctk.CTkFrame(
+            self._pro_dsp_frame,
+            fg_color=P.BG_SIDEBAR,
+            border_width=1,
+            border_color=P.BORDER,
+            corner_radius=6,
+        )
+        win_box.pack(fill="x", padx=14, pady=(8, 4))
 
         whdr = ctk.CTkFrame(win_box, fg_color="transparent")
-        whdr.pack(fill="x", padx=12, pady=(8, 4))
+        whdr.pack(fill="x", padx=10, pady=(8, 4))
 
         self._lbl_win_title = ctk.CTkLabel(
-            whdr,
-            text="",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=P.ACCENT_BRIGHT,
+            whdr, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color=P.ACCENT_BRIGHT
         )
         self._lbl_win_title.pack(side="left")
 
@@ -169,59 +277,62 @@ class TuningTab(ctk.CTkScrollableFrame):
             whdr,
             text="",
             width=155,
-            height=28,
+            height=26,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
+            text_color=P.TEXT_PRIMARY,
             command=self._on_detect_window_keys,
         )
         self._btn_detect_win_keys.pack(side="right")
 
         wrow = ctk.CTkFrame(win_box, fg_color="transparent")
-        wrow.pack(fill="x", padx=12, pady=(2, 4))
+        wrow.pack(fill="x", padx=10, pady=(2, 4))
 
-        self._lbl_win_open = ctk.CTkLabel(wrow, text="", font=ctk.CTkFont(size=12, weight="bold"))
+        self._lbl_win_open = ctk.CTkLabel(wrow, text="", font=ctk.CTkFont(size=12))
         self._lbl_win_open.pack(side="left")
         self._btn_win_open = ctk.CTkButton(
             wrow,
             text="—",
-            width=84,
-            height=30,
-            fg_color="#2A3A4C",
-            hover_color="#354A60",
+            width=82,
+            height=28,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
             border_width=1,
-            border_color=P.ACCENT,
-            text_color=P.ACCENT_BRIGHT,
+            border_color=P.BORDER,
+            text_color=P.TEXT_PRIMARY,
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._begin_capture("dsp.window_left_open_key"),
         )
-        self._btn_win_open.pack(side="left", padx=(6, 16))
+        self._btn_win_open.pack(side="left", padx=(6, 14))
 
-        self._lbl_win_close = ctk.CTkLabel(wrow, text="", font=ctk.CTkFont(size=12, weight="bold"))
+        self._lbl_win_close = ctk.CTkLabel(wrow, text="", font=ctk.CTkFont(size=12))
         self._lbl_win_close.pack(side="left")
         self._btn_win_close = ctk.CTkButton(
             wrow,
             text="—",
-            width=84,
-            height=30,
-            fg_color="#2A3A4C",
-            hover_color="#354A60",
+            width=82,
+            height=28,
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
             border_width=1,
-            border_color=P.ACCENT,
-            text_color=P.ACCENT_BRIGHT,
+            border_color=P.BORDER,
+            text_color=P.TEXT_PRIMARY,
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._begin_capture("dsp.window_left_close_key"),
         )
-        self._btn_win_close.pack(side="left", padx=(6, 16))
+        self._btn_win_close.pack(side="left", padx=(6, 14))
 
         self._lbl_win_toggle = ctk.CTkLabel(wrow, text="", font=ctk.CTkFont(size=12))
         self._lbl_win_toggle.pack(side="left")
         self._btn_win_toggle = ctk.CTkButton(
             wrow,
             text="—",
-            width=84,
-            height=30,
+            width=82,
+            height=28,
             fg_color=P.BG_INPUT,
             hover_color=P.BG_HOVER,
             border_width=1,
-            border_color="#49596B",
+            border_color=P.BORDER,
             text_color=P.TEXT_PRIMARY,
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._begin_capture("dsp.window_toggle_key"),
@@ -229,63 +340,68 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._btn_win_toggle.pack(side="left", padx=(6, 0))
 
         self._win_keys_hint = ctk.CTkLabel(
-            win_box,
-            text="",
-            font=ctk.CTkFont(size=11),
-            text_color="#A8B8C8",
-            anchor="w",
+            win_box, text="", font=ctk.CTkFont(size=11), text_color=P.TEXT_MUTED, anchor="w"
         )
-        self._win_keys_hint.pack(fill="x", padx=12, pady=(2, 2))
+        self._win_keys_hint.pack(fill="x", padx=10, pady=(2, 8))
 
-        self._lbl_live_acoustics = ctk.CTkLabel(
-            win_box,
-            text="",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=P.TEXT_MUTED,
-            anchor="w",
+        ctk.CTkFrame(self._c_dsp, height=8, fg_color="transparent").pack()
+
+        # ======================================================================
+        # CARD 2 (ALWAYS VISIBLE): Optional Bass Boost (0.0 dB = bypassed)
+        # ======================================================================
+        self._c_bass = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
+        self._c_bass.pack(fill="x", pady=(0, 10))
+
+        self._hdr_bass = ctk.CTkLabel(
+            self._c_bass, text="Усиление баса (опционально)", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT
         )
-        self._lbl_live_acoustics.pack(fill="x", padx=12, pady=(0, 8))
+        self._hdr_bass.pack(anchor="w", padx=14, pady=(12, 4))
 
-        # Both switches OFF by default
-        self._dsp_enable_var = ctk.BooleanVar(value=False)
-        self._sw_dsp_enable = ctk.CTkSwitch(
-            self._c_dsp, text="", variable=self._dsp_enable_var, command=self._on_dsp_toggle
+        self._add_slider_row(self._c_bass, "dsp_bass_gain", -6.0, 12.0, "dB", is_percent=False, step_digits=1, step=0.5)
+
+        self._pro_bass_frame = ctk.CTkFrame(self._c_bass, fg_color="transparent")
+        self._add_slider_row(self._pro_bass_frame, "dsp_crossover", 80.0, 400.0, "Hz", is_percent=False, step_digits=0, step=10.0)
+
+        ctk.CTkFrame(self._c_bass, height=8, fg_color="transparent").pack()
+
+        # ======================================================================
+        # PRO-ONLY CARDS: Full Channel Volume Mixer, Hotkeys, Presets
+        # ======================================================================
+        self._c_basic = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
+        self._hdr_basic = ctk.CTkLabel(self._c_basic, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
+        self._hdr_basic.pack(anchor="w", padx=14, pady=(12, 6))
+
+        for k in ("vol_master", "vol_engine", "vol_exhaust", "vol_turbo", "vol_interior", "vol_brakes", "vol_warnings", "vol_navigation"):
+            self._add_slider_row(self._c_basic, k, 0.0, 1.5, "%", is_percent=True, step=0.05)
+        ctk.CTkFrame(self._c_basic, height=6, fg_color="transparent").pack()
+
+        self._c_hot = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
+        self._hdr_hotkeys = ctk.CTkLabel(self._c_hot, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
+        self._hdr_hotkeys.pack(anchor="w", padx=14, pady=(12, 6))
+
+        hk_row = ctk.CTkFrame(self._c_hot, fg_color="transparent")
+        hk_row.pack(fill="x", padx=14, pady=6)
+
+        self._lbl_hk_mute = ctk.CTkLabel(hk_row, text="")
+        self._lbl_hk_mute.pack(side="left")
+        self._btn_hk_mute = ctk.CTkButton(
+            hk_row, text="F8", width=90, fg_color=P.BG_INPUT, hover_color=P.BG_HOVER, text_color=P.TEXT_PRIMARY,
+            command=lambda: self._begin_capture("mute_hotkey"),
         )
-        self._sw_dsp_enable.pack(anchor="w", padx=14, pady=(2, 6))
+        self._btn_hk_mute.pack(side="left", padx=(8, 22))
 
-        self._cam_track_var = ctk.BooleanVar(value=False)
-        self._sw_cam_track = ctk.CTkSwitch(
-            self._c_dsp,
-            text="",
-            variable=self._cam_track_var,
-            command=self._on_cam_track_toggle,
+        self._lbl_hk_dim = ctk.CTkLabel(hk_row, text="")
+        self._lbl_hk_dim.pack(side="left")
+        self._btn_hk_dim = ctk.CTkButton(
+            hk_row, text="F9", width=90, fg_color=P.BG_INPUT, hover_color=P.BG_HOVER, text_color=P.TEXT_PRIMARY,
+            command=lambda: self._begin_capture("dim_hotkey"),
         )
-        self._sw_cam_track.pack(anchor="w", padx=14, pady=(0, 8))
+        self._btn_hk_dim.pack(side="left", padx=8)
 
-        # Coarse, crisp stepped sliders (5% muffle, 50 Hz closed, 500 Hz open, 0.5 dB bass!)
-        self._add_slider_row(self._c_dsp, "dsp_muffle_strength", 0.0, 1.0, "%", is_percent=True, step=0.05)
-        self._add_slider_row(self._c_dsp, "dsp_cabin_muffle_hz", 250.0, 4000.0, "Hz", is_percent=False, step_digits=0, step=50.0)
-        self._add_slider_row(self._c_dsp, "dsp_open_window_hz", 3000.0, 20000.0, "Hz", is_percent=False, step_digits=0, step=500.0)
-        self._add_slider_row(self._c_dsp, "dsp_bass_gain", -6.0, 12.0, "dB", is_percent=False, step_digits=1, step=0.5)
+        self._add_slider_row(self._c_hot, "dim_percent", 20.0, 80.0, "%", is_percent=False, step_digits=0, step=5.0)
+        ctk.CTkFrame(self._c_hot, height=6, fg_color="transparent").pack()
 
-        # Pro-only DSP extras inside the same card
-        self._pro_dsp_frame = ctk.CTkFrame(self._c_dsp, fg_color="transparent")
-        self._add_slider_row(self._pro_dsp_frame, "dsp_crossover", 80.0, 400.0, "Hz", is_percent=False, step_digits=0, step=10.0)
-        self._add_slider_row(self._pro_dsp_frame, "dsp_window_preview", -0.1, 1.0, "", is_percent=False, step_digits=1, step=0.1)
-
-        ctk.CTkFrame(self._c_dsp, height=6, fg_color="transparent").pack()
-
-        # 4. Pro-only Additional Channels (Brakes, Warnings, Navigation)
-        self._c_cab = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
-        self._hdr_cabin = ctk.CTkLabel(self._c_cab, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
-        self._hdr_cabin.pack(anchor="w", padx=14, pady=(12, 6))
-
-        for k in ("vol_brakes", "vol_warnings", "vol_navigation"):
-            self._add_slider_row(self._c_cab, k, 0.0, 1.5, "%", is_percent=True, step=0.05)
-        ctk.CTkFrame(self._c_cab, height=6, fg_color="transparent").pack()
-
-        # 5. Pro-only User Presets & Reset Defaults
-        self._c_pre = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        self._c_pre = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
         self._hdr_presets = ctk.CTkLabel(self._c_pre, text="", font=ctk.CTkFont(size=14, weight="bold"), text_color=P.ACCENT_BRIGHT)
         self._hdr_presets.pack(anchor="w", padx=14, pady=(12, 6))
 
@@ -301,13 +417,13 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._preset_name_entry = ctk.CTkEntry(prow, placeholder_text="Preset...", width=160)
         self._preset_name_entry.pack(side="left", padx=(0, 8))
 
-        self._btn_save_preset = ctk.CTkButton(prow, text="", width=125, command=self._on_save_preset)
+        self._btn_save_preset = ctk.CTkButton(prow, text="", width=120, command=self._on_save_preset)
         self._btn_save_preset.pack(side="left", padx=4)
 
         self._btn_del_preset = ctk.CTkButton(
             prow,
             text="",
-            width=115,
+            width=110,
             fg_color=P.BG_INPUT,
             hover_color=P.DANGER,
             text_color=P.TEXT_PRIMARY,
@@ -335,20 +451,22 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._pro_var.set(pro)
         if pro:
             self._pro_dsp_frame.pack(fill="x")
-            self._c_cab.pack(fill="x", pady=(0, 10))
+            self._pro_bass_frame.pack(fill="x")
+            self._c_basic.pack(fill="x", pady=(0, 10))
+            self._c_hot.pack(fill="x", pady=(0, 10))
             self._c_pre.pack(fill="x", pady=(0, 10))
         else:
             self._pro_dsp_frame.pack_forget()
-            self._c_cab.pack_forget()
+            self._pro_bass_frame.pack_forget()
+            self._c_basic.pack_forget()
+            self._c_hot.pack_forget()
             self._c_pre.pack_forget()
 
     def refresh_texts(self) -> None:
         self._lbl_top_title.configure(text=self._t("tuning_header"))
         self._sw_pro.configure(text=self._t("pro_mode"))
-        self._hdr_basic.configure(text=self._t("tuning_basic"))
-        self._hdr_hotkeys.configure(text=self._t("tuning_hotkeys"))
-        self._hdr_dsp.configure(text=self._t("tuning_dsp"))
-        self._hdr_cabin.configure(text=f"{self._t('tuning_cabin')} ({self._t('pro_mode')})")
+        self._hdr_basic.configure(text=f"{self._t('tuning_basic')} ({self._t('pro_mode')})")
+        self._hdr_hotkeys.configure(text=f"{self._t('tuning_hotkeys')} ({self._t('pro_mode')})")
         self._hdr_presets.configure(text=self._t("presets_title"))
 
         self._lbl_hk_mute.configure(text=self._t("hotkey_mute"))
@@ -361,7 +479,6 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._lbl_win_toggle.configure(text=self._t("win_key_toggle"))
         self._win_keys_hint.configure(text=self._t("win_keys_hint"))
 
-        self._sw_dsp_enable.configure(text=self._t("dsp_enable"))
         self._sw_cam_track.configure(text=self._t("dsp_cam_track"))
 
         label_keys = {
@@ -375,7 +492,6 @@ class TuningTab(ctk.CTkScrollableFrame):
             "dsp_open_window_hz": "dsp_open_hz",
             "dsp_bass_gain": "dsp_bass_gain",
             "dsp_crossover": "dsp_crossover",
-            "dsp_window_preview": "dsp_window_preview",
             "vol_brakes": "vol_brakes",
             "vol_interior": "vol_interior",
             "vol_warnings": "vol_warnings",
@@ -386,14 +502,16 @@ class TuningTab(ctk.CTkScrollableFrame):
             if k in self._sliders:
                 self._sliders[k][1].configure(text=self._t(lk))
 
+        # Make the primary window-volume label crystal clear in Russian
+        if self.app.i18n.language == "ru":
+            self._sliders["vol_environment"][1].configure(text="Громкость в закрытой кабине")
+            self._lbl_pro_note.configure(text="Полный микшер и тонкие настройки — в «Режим профи»")
+        else:
+            self._lbl_pro_note.configure(text=f"Full mixer & keybinds → {self._t('pro_mode')}")
+
         self._btn_save_preset.configure(text=self._t("btn_save_preset"))
         self._btn_del_preset.configure(text=self._t("btn_delete_preset"))
         self._btn_reset.configure(text=self._t("btn_reset_defaults"))
-
-        # Refresh "Auto" value label on preview slider
-        wo = float(self.app.plugin_config.get("dsp", {}).get("window_open_override", -1.0))
-        if wo < 0 and "dsp_window_preview" in self._sliders:
-            self._sliders["dsp_window_preview"][2].configure(text=self._t("dsp_auto"))
 
     def load_from_config(self) -> None:
         cfg = self.app.plugin_config
@@ -401,16 +519,21 @@ class TuningTab(ctk.CTkScrollableFrame):
         dsp = cfg.get("dsp", {})
 
         def _set(key: str, value: float, text: str) -> None:
+            if key not in self._sliders:
+                return
             slider, _, vlbl = self._sliders[key]
             slider.set(value)
             vlbl.configure(text=text)
 
-        for vkey in ("master", "engine", "exhaust", "turbo", "brakes", "interior", "warnings", "navigation", "environment"):
-            val = float(vols.get(vkey, 0.45 if vkey == "environment" else 0.75))
-            _set(f"vol_{vkey}", val, f"{int(round(val * 100))}%")
+        for vkey in ("master", "engine", "exhaust", "turbo", "brakes", "interior", "warnings", "navigation"):
+            val = float(vols.get(vkey, 0.75))
+            _set(f"vol_{vkey}", max(0.0, min(1.5, val)), f"{int(round(val * 100))}%")
+
+        env_val = max(0.20, min(1.00, float(vols.get("environment", 0.45))))
+        _set("vol_environment", env_val, f"{int(round(env_val * 100))}%")
 
         dim_pct = float(cfg.get("dim_percent", 60.0))
-        _set("dim_percent", dim_pct, f"{int(round(dim_pct))} %")
+        _set("dim_percent", max(20.0, min(80.0, dim_pct)), f"{int(round(dim_pct))} %")
 
         self._btn_hk_mute.configure(text=str(cfg.get("mute_hotkey", "F8")))
         self._btn_hk_dim.configure(text=str(cfg.get("dim_hotkey", "F9")))
@@ -418,19 +541,16 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._dsp_enable_var.set(bool(dsp.get("enabled", False)))
         self._cam_track_var.set(bool(dsp.get("camera_tracking", False)))
 
-        ms = float(dsp.get("muffle_strength", 0.80))
+        ms = max(0.0, min(1.0, float(dsp.get("muffle_strength", 0.80))))
         _set("dsp_muffle_strength", ms, f"{int(round(ms * 100))}%")
-        cm = float(dsp.get("cabin_muffle_hz", 750.0))
-        cm = max(250.0, min(4000.0, cm))
+        cm = max(250.0, min(3500.0, float(dsp.get("cabin_muffle_hz", 750.0))))
         _set("dsp_cabin_muffle_hz", cm, f"{int(round(cm))} Hz")
-        ow = float(dsp.get("open_window_hz", 18000.0))
+        ow = max(6000.0, min(20000.0, float(dsp.get("open_window_hz", 18000.0))))
         _set("dsp_open_window_hz", ow, f"{int(round(ow))} Hz")
-        bg = float(dsp.get("bass_gain_db", 0.0))
+        bg = max(-6.0, min(12.0, float(dsp.get("bass_gain_db", 0.0))))
         _set("dsp_bass_gain", bg, f"{bg:+.1f} dB")
-        cx = float(dsp.get("low_crossover_hz", 180.0))
+        cx = max(80.0, min(400.0, float(dsp.get("low_crossover_hz", 180.0))))
         _set("dsp_crossover", cx, f"{int(round(cx))} Hz")
-        wo = float(dsp.get("window_open_override", -1.0))
-        _set("dsp_window_preview", -0.1 if wo < 0 else wo, self._t("dsp_auto") if wo < 0 else f"{int(round(wo * 100))}%")
 
         self._btn_win_open.configure(text=str(dsp.get("window_left_open_key") or "—"))
         self._btn_win_close.configure(text=str(dsp.get("window_left_close_key") or "—"))
@@ -440,20 +560,25 @@ class TuningTab(ctk.CTkScrollableFrame):
         self.update_live_acoustics(getattr(self.app, "runtime_status", {}))
 
     def update_live_acoustics(self, rt: dict | None) -> None:
-        """Display live camera mode, window openness, and active Butterworth cutoff from runtime_status.json."""
+        """Display auto-detected window keys + live camera/window/cutoff status from runtime_status.json."""
         dsp = self.app.plugin_config.get("dsp", {})
         acoustics_on = bool(dsp.get("enabled", False)) or bool(dsp.get("camera_tracking", False))
+
+        k_open = str((rt or {}).get("win_open_key") or dsp.get("window_left_open_key") or "—")
+        k_close = str((rt or {}).get("win_close_key") or dsp.get("window_left_close_key") or "—")
+        keys_part = f"Клавиши окон: [{k_open}] / [{k_close}]"
+
         if not acoustics_on:
             self._lbl_live_acoustics.configure(
-                text="● Акустика выкл. — включите переключатели ниже для муфлинга окон и камер",
-                text_color=P.STATUS_ORANGE,
+                text=f"● Выключено  •  {keys_part}",
+                text_color=P.TEXT_MUTED,
             )
             return
 
         if not rt or not rt.get("connected"):
             self._lbl_live_acoustics.configure(
-                text="● Акустика готова (ожидание игры...)",
-                text_color=P.TEXT_MUTED,
+                text=f"● Включено (ожидание игры...)  •  {keys_part}",
+                text_color=P.ACCENT_BRIGHT,
             )
             return
 
@@ -473,8 +598,8 @@ class TuningTab(ctk.CTkScrollableFrame):
         win_pct = int(round(max(float(rt.get("wnd_left", 0.0)), float(rt.get("wnd_right", 0.0))) * 100))
         cutoff = int(round(float(rt.get("muffle_cutoff_hz", dsp.get("cabin_muffle_hz", 750.0)))))
         self._lbl_live_acoustics.configure(
-            text=f"● LIVE: {cam_label}  |  Окно: {win_pct}%  |  Срез: {cutoff} Hz",
-            text_color=P.STATUS_GREEN if cam_mode != 1 or win_pct > 5 else P.ACCENT_BRIGHT,
+            text=f"● LIVE: {cam_label}  |  Окно: {win_pct}%  |  Срез: {cutoff} Hz  •  {keys_part}",
+            text_color=P.STATUS_GREEN if (cam_mode != 1 or win_pct > 5) else P.ACCENT_BRIGHT,
         )
 
     def _on_value_changed(self, key: str, value: float) -> None:
@@ -493,15 +618,19 @@ class TuningTab(ctk.CTkScrollableFrame):
             cfg.setdefault("dsp", {})["bass_gain_db"] = round(value * 2.0) / 2.0
         elif key == "dsp_crossover":
             cfg.setdefault("dsp", {})["low_crossover_hz"] = round(value, 0)
-        elif key == "dsp_window_preview":
-            ov = -1.0 if value < 0.0 else round(value, 1)
-            cfg.setdefault("dsp", {})["window_open_override"] = ov
-            self._sliders[key][2].configure(text=self._t("dsp_auto") if ov < 0 else f"{int(round(ov * 100))}%")
 
         self._schedule_save()
 
     def _on_dsp_toggle(self) -> None:
-        self.app.plugin_config.setdefault("dsp", {})["enabled"] = bool(self._dsp_enable_var.get())
+        enabled = bool(self._dsp_enable_var.get())
+        dsp = self.app.plugin_config.setdefault("dsp", {})
+        dsp["enabled"] = enabled
+        # Single clean switch turns BOTH window muffling AND camera perspective tracking ON/OFF together!
+        dsp["camera_tracking"] = enabled
+        dsp["window_open_override"] = -1.0
+        if enabled and float(dsp.get("muffle_strength", 0.0)) < 0.1:
+            dsp["muffle_strength"] = 0.85
+        self._cam_track_var.set(enabled)
         self.update_live_acoustics(getattr(self.app, "runtime_status", {}))
         self._schedule_save()
 
@@ -514,7 +643,7 @@ class TuningTab(ctk.CTkScrollableFrame):
         found = detect_window_keys_from_profiles(self.app.active_game)
         if not found:
             self._win_keys_hint.configure(
-                text=f"controls.sii ({self.app.active_game}): not found — bind manually above.",
+                text=f"controls.sii ({self.app.active_game}): не найдено — задайте клавиши вручную выше.",
                 text_color=P.STATUS_ORANGE,
             )
             return
@@ -529,9 +658,10 @@ class TuningTab(ctk.CTkScrollableFrame):
         )
 
     def _schedule_save(self) -> None:
+        # Fast 80ms debounce -> instant live updates in ETS2/ATS (C++ polls every 150ms!)
         if self._save_job is not None:
             self.after_cancel(self._save_job)
-        self._save_job = self.after(220, self._commit_save)
+        self._save_job = self.after(80, self._commit_save)
 
     def _commit_save(self) -> None:
         self._save_job = None
@@ -556,10 +686,21 @@ class TuningTab(ctk.CTkScrollableFrame):
     def _on_hotkey_captured(self, event) -> None:
         if not self._capturing_hotkey:
             return
-        keysym = str(event.keysym)
-        if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
+        keysym = str(getattr(event, "keysym", ""))
+        keycode = int(getattr(event, "keycode", 0) or 0)
+        if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R") or keycode in (16, 17, 18):
             return
-        vk_name = TK_KEYSYM_TO_VK_NAME.get(keysym, keysym.upper())
+
+        # On Windows, ALWAYS resolve physical hardware VK keycode first so Russian/non-Latin layouts NEVER produce '??'!
+        vk_name = ""
+        if os.name == "nt" and keycode in WIN_VK_TO_NAME:
+            vk_name = WIN_VK_TO_NAME[keycode]
+        elif keysym and keysym != "??":
+            vk_name = TK_KEYSYM_TO_VK_NAME.get(keysym, keysym.upper())
+
+        if not vk_name or vk_name == "??":
+            return
+
         target = self._capturing_hotkey
         self._capturing_hotkey = None
 
@@ -574,15 +715,16 @@ class TuningTab(ctk.CTkScrollableFrame):
         self.load_from_config()
         self.app.refresh_top_controls()
 
+    # ------------------------------------------------------------------ Presets
     def _refresh_presets_menu(self) -> None:
         names = sorted(self.app.settings.presets.keys())
-        if not names:
-            self._preset_menu.configure(values=["—"])
-            self._preset_var.set("—")
-        else:
+        if names:
             self._preset_menu.configure(values=names)
             if self._preset_var.get() not in names:
                 self._preset_var.set(names[0])
+        else:
+            self._preset_menu.configure(values=["—"])
+            self._preset_var.set("—")
 
     def _on_save_preset(self) -> None:
         name = self._preset_name_entry.get().strip()
@@ -602,8 +744,8 @@ class TuningTab(ctk.CTkScrollableFrame):
         preset = self.app.settings.presets.get(name)
         if not preset:
             return
-        self.app.plugin_config["volumes"] = copy.deepcopy(preset["volumes"])
-        self.app.plugin_config["dsp"] = copy.deepcopy(preset["dsp"])
+        self.app.plugin_config["volumes"] = copy.deepcopy(preset.get("volumes", {}))
+        self.app.plugin_config["dsp"] = copy.deepcopy(preset.get("dsp", {}))
         self.app.plugin_config["dim_percent"] = preset.get("dim_percent", 60.0)
         self.app.save_plugin_config_now()
         self.load_from_config()
@@ -619,8 +761,5 @@ class TuningTab(ctk.CTkScrollableFrame):
         self.app.plugin_config["volumes"] = copy.deepcopy(DEFAULT_PLUGIN_CONFIG["volumes"])
         self.app.plugin_config["dsp"] = copy.deepcopy(DEFAULT_PLUGIN_CONFIG["dsp"])
         self.app.plugin_config["dim_percent"] = DEFAULT_PLUGIN_CONFIG["dim_percent"]
-        self.app.plugin_config["mute_hotkey"] = DEFAULT_PLUGIN_CONFIG["mute_hotkey"]
-        self.app.plugin_config["dim_hotkey"] = DEFAULT_PLUGIN_CONFIG["dim_hotkey"]
         self.app.save_plugin_config_now()
         self.load_from_config()
-        self.app.refresh_top_controls()

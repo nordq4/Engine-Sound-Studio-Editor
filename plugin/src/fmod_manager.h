@@ -64,6 +64,15 @@ class fmod_manager
     float wnd_left_ = 0.0f;
     float wnd_right_ = 0.0f;
     bool engine_running_active_ = false;
+    float last_rpm_ = 0.0f;
+    float last_load_ = 0.0f;
+    float last_turbo_ = 0.0f;
+
+    // Auto-detected ETS2/ATS controls.sii window keys (fallback when config keys are blank or invalid)
+    std::string auto_win_left_open_;
+    std::string auto_win_left_close_;
+    std::string auto_win_right_open_;
+    std::string auto_win_right_close_;
 
     // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
     std::string current_truck_id_;
@@ -72,11 +81,13 @@ class fmod_manager
     std::string current_truck_name_;
     std::string active_profile_key_ = "default";
 
-    // Hot-reload file timestamps
+    // Fast hot-reload file timestamps + sizes (150ms polling for instant live tuning in ETS2/ATS)
     std::chrono::steady_clock::time_point last_reload_check_{};
     std::chrono::steady_clock::time_point last_status_write_{};
     std::filesystem::file_time_type config_mtime_{};
+    std::uintmax_t config_size_ = 0;
     std::filesystem::file_time_type selected_banks_mtime_{};
+    std::uintmax_t selected_size_ = 0;
     std::filesystem::file_time_type reload_trigger_mtime_{};
     bool has_config_mtime_ = false;
     bool has_selected_mtime_ = false;
@@ -93,6 +104,7 @@ class fmod_manager
     void sanitize_master_bank_dsps(bool lock_buses = false);
     void apply_3d_source_positions();
     void update_3d_listener();
+    void auto_detect_window_keys_from_scs();
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
@@ -141,6 +153,7 @@ public:
     void toggle_windows_open();
     float get_window_left() const { return wnd_left_; }
     float get_window_right() const { return wnd_right_; }
+    std::string get_effective_window_key(int which) const; // 0=L_open, 1=L_close, 2=R_open, 3=R_close
 
     // Truck configuration callback
     void on_truck_changed(const std::string& truck_id,
@@ -158,7 +171,8 @@ public:
     FMOD_RESULT set_bus_volume(const char* bus_name, float value);
     FMOD_RESULT pause_bus(const char* bus_name, bool state);
 
-    // Per-frame tick & 1-second hot-reload
+    // Per-frame tick & fast 150ms live hot-reload
+    void update_telemetry_cache(float rpm, float load, float turbo);
     void tick(float dt, bool engine_running);
     void check_hot_reload();
     void reload_banks_for_current_truck();

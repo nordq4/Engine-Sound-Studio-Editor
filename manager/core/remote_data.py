@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from manager.core.paths import get_bundle_root, get_executable_dir, get_remote_cache_file
-from manager.version import APP_VERSION, GITHUB_RELEASES_API, REMOTE_DATA_URL
+from manager.version import APP_VERSION, GITHUB_REPO, GITHUB_RELEASES_API, REMOTE_DATA_URL
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +88,7 @@ def check_github_updates(timeout: float = 6.0) -> dict[str, Any]:
         "has_update": False,
         "current_version": APP_VERSION,
         "latest_version": APP_VERSION,
-        "download_url": f"https://github.com/nordq4/TS-Sound-Studio/releases",
+        "download_url": f"https://github.com/{GITHUB_REPO}/releases/latest",
         "release_notes": "",
         "error": "",
     }
@@ -94,7 +97,7 @@ def check_github_updates(timeout: float = 6.0) -> dict[str, Any]:
 
         resp = requests.get(
             GITHUB_RELEASES_API,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "TS-Sound-Studio"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": f"TS-Sound-Studio/{APP_VERSION}"},
             timeout=timeout,
         )
         if resp.status_code == 404:
@@ -123,39 +126,79 @@ def download_installer_to_temp(
     url: str,
     version: str,
     progress_cb=None,
-    timeout: float = 60.0,
+    timeout: float = 45.0,
+    min_size_bytes: int = 100_000,
 ) -> tuple[Path | None, str]:
-    """Download the versioned Setup EXE directly into Windows %TEMP% (avoids Chrome Downloads filename collisions)."""
-    import tempfile
-
+    """Download the versioned Setup EXE directly into %TEMP% with throttled progress & urllib fallback."""
     safe_ver = re.sub(r"[^0-9A-Za-z._-]", "", version or "latest") or "latest"
     dst = Path(tempfile.gettempdir()) / f"TS-Sound-Studio-v{safe_ver}-Setup.exe"
     tmp = dst.with_suffix(".exe.part")
+    headers = {"User-Agent": f"TS-Sound-Studio/{APP_VERSION}"}
+
+    def _emit_progress(downloaded: int, total: int, last_pct: int) -> int:
+        if not progress_cb:
+            return last_pct
+        if total > 0:
+            pct = min(100, int(downloaded * 100 / total))
+            if pct != last_pct:
+                progress_cb(pct)
+                return pct
+        else:
+            # Unknown Content-Length: gently advance pseudo-progress every 256 KB up to 95%
+            pct = min(95, max(1, downloaded // 262144))
+            if pct != last_pct:
+                progress_cb(pct)
+                return pct
+        return last_pct
+
     try:
-        with requests.get(
-            url,
-            stream=True,
-            timeout=timeout,
-            headers={"User-Agent": f"TS-Sound-Studio/{APP_VERSION}"},
-            allow_redirects=True,
-        ) as resp:
-            resp.raise_for_status()
-            total = int(resp.headers.get("Content-Length") or 0)
-            downloaded = 0
-            with tmp.open("wb") as fh:
-                for chunk in resp.iter_content(chunk_size=131072):
-                    if not chunk:
-                        continue
-                    fh.write(chunk)
-                    downloaded += len(chunk)
-                    if progress_cb and total > 0:
-                        progress_cb(min(100, int(downloaded * 100 / total)))
-        if tmp.stat().st_size < 100_000:
+        try:
+            import requests  # type: ignore
+
+            with requests.get(
+                url,
+                stream=True,
+                timeout=(10.0, timeout),
+                headers=headers,
+                allow_redirects=True,
+            ) as resp:
+                resp.raise_for_status()
+                total = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                last_pct = -1
+                with tmp.open("wb") as fh:
+                    for chunk in resp.iter_content(chunk_size=131072):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        last_pct = _emit_progress(downloaded, total, last_pct)
+        except ImportError:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                last_pct = -1
+                with tmp.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(131072)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        last_pct = _emit_progress(downloaded, total, last_pct)
+
+        if not tmp.exists() or tmp.stat().st_size < min_size_bytes:
             tmp.unlink(missing_ok=True)
             return None, "Скачанный файл повреждён или слишком мал."
+        if progress_cb:
+            progress_cb(100)
         tmp.replace(dst)
         return dst, "OK"
     except Exception as exc:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         return None, str(exc)
 

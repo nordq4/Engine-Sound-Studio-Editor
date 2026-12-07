@@ -9,14 +9,14 @@ import customtkinter as ctk
 
 from manager.core.remote_data import check_github_updates
 from manager.ui import palette as P
-from manager.version import APP_VERSION
+from manager.version import APP_VERSION, GITHUB_REPO
 
 
 class LauncherTab(ctk.CTkScrollableFrame):
     def __init__(self, master, app) -> None:
         super().__init__(master, fg_color="transparent")
         self.app = app
-        self._latest_url = "https://github.com/nordq4/TS-Sound-Studio/releases"
+        self._latest_url = f"https://github.com/{GITHUB_REPO}/releases/latest"
         self._build_ui()
 
     def _t(self, key: str, **kwargs: object) -> str:
@@ -126,7 +126,7 @@ class LauncherTab(ctk.CTkScrollableFrame):
         self._hero_sub.configure(text=sub)
         self._hero_desc.configure(text=desc)
         self._btn_download_launcher.configure(text=f"⬇  {dl_lbl}")
-        self._launcher_url = ld.get("download_url", "https://github.com/nordq4/TS-Sound-Studio/releases/latest")
+        self._launcher_url = ld.get("download_url", f"https://github.com/{GITHUB_REPO}/releases/latest")
 
         for w in self._badges_row.winfo_children():
             w.destroy()

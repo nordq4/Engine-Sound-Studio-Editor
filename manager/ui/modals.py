@@ -352,7 +352,7 @@ class AdminMenuModal(ctk.CTkToplevel):
             "brand": self._cat_brand.get(),
             "tags": tags or ["Двигатель"],
             "description": self._cat_desc.get("1.0", "end").strip(),
-            "download_url": self._cat_url.get().strip() or "https://github.com/nordq4/TS-Sound-Studio",
+            "download_url": self._cat_url.get().strip() or "https://github.com/nordq4/Engine-Sound-Studio-Editor",
             "extract_guide": self._cat_guide.get("1.0", "end").strip()
             or "Скачайте архив и перетащите .scs/.zip прямо в окно утилиты.",
         }

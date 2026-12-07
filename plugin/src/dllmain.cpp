@@ -16,10 +16,15 @@ namespace
 
     // Synthesized/edge-tracked telemetry states (100% derived from official SCS SDK channels)
     bool g_was_engine_running = false;
+    bool g_was_electric_on = false;
     bool g_was_indicator_light_on = false;
     uint8_t g_indicator_stick_state = 0;
     bool g_was_park_brake_on = false;
     uint32_t g_prev_retarder_level = 0;
+    bool g_is_retarder_playing = false;
+    bool g_is_reverse_playing = false;
+    int32_t g_prev_gear = 0;
+    bool g_air_pressure_dropped = false;
     bool g_prev_high_beam = false;
     bool g_prev_low_beam = false;
     bool g_prev_parking_light = false;
@@ -117,7 +122,7 @@ namespace
             g_prev_cam_keys[9] = next_cam_down;
         }
 
-        // 2. Single-button Window Toggle key (instant smooth ~0.26s morph between closed cab & open window)
+        // 2. Single-button Window Toggle key (instant smooth ~0.25s morph between closed cab & open window)
         const int w_tog = common::parse_virtual_key(dsp.window_toggle_key);
         const bool w_tog_down = is_key_pressed(w_tog);
         if (w_tog_down && !g_prev_win_toggle_key)
@@ -126,17 +131,17 @@ namespace
         }
         g_prev_win_toggle_key = w_tog_down;
 
-        // 3. Window open/close hold keys (mirrors ETS2/ATS in-game window bindings)
-        const int wl_open = common::parse_virtual_key(dsp.window_left_open_key);
-        const int wl_close = common::parse_virtual_key(dsp.window_left_close_key);
-        const int wr_open = common::parse_virtual_key(dsp.window_right_open_key);
-        const int wr_close = common::parse_virtual_key(dsp.window_right_close_key);
+        // 3. Window open/close hold keys (mirrors ETS2/ATS controls.sii automatically even if config is empty!)
+        const int wl_open = common::parse_virtual_key(g_fmod->get_effective_window_key(0));
+        const int wl_close = common::parse_virtual_key(g_fmod->get_effective_window_key(1));
+        const int wr_open = common::parse_virtual_key(g_fmod->get_effective_window_key(2));
+        const int wr_close = common::parse_virtual_key(g_fmod->get_effective_window_key(3));
 
         if (wl_open || wl_close || wr_open || wr_close)
         {
             float wl = g_fmod->get_window_left();
             float wr = g_fmod->get_window_right();
-            constexpr float win_speed = 0.90f; // Responsive ~1.1s travel, smoothly morphed by single-path DSP
+            constexpr float win_speed = 1.15f; // Snappy ~0.85s full travel matching ETS2/ATS window speed
             bool moving = false;
 
             if (is_key_pressed(wl_open)) { wl += win_speed * dt; moving = true; }
@@ -283,6 +288,7 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     const float spool_rate = (target_turbo > g_turbo_pressure) ? 3.5f : 2.2f;
     g_turbo_pressure += (target_turbo - g_turbo_pressure) * std::clamp(dt * spool_rate, 0.0f, 1.0f);
     g_fmod->set_slot_parameter("turbo", "turbo", g_turbo_pressure);
+    g_fmod->update_telemetry_cache(g_telemetry.rpm, g_telemetry.effective_throttle, g_turbo_pressure);
 
     // Engine start/stop transitions
     if (engine_running && !g_was_engine_running)
@@ -302,10 +308,17 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     }
     g_was_engine_running = engine_running;
 
+    // Electric ignition key clicks
+    if (g_telemetry.electric_enabled != g_was_electric_on)
+    {
+        g_fmod->set_slot_state(g_telemetry.electric_enabled ? "keys_start" : "keys_stop", true);
+        g_was_electric_on = g_telemetry.electric_enabled;
+    }
+
     // Engine brake parameter
     g_fmod->set_slot_parameter("engine", "brake", should_engine_brake_sound_play() ? 1.0f : 0.0f);
 
-    // 3. Brakes & Pneumatics
+    // 3. Brakes, Air Gear, Retarder & Pneumatics
     if (g_telemetry.park_brake_on != g_was_park_brake_on)
     {
         g_fmod->set_slot_state(g_was_park_brake_on ? "park_brake_off" : "park_brake", true);
@@ -319,10 +332,65 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     }
     g_was_braking = braking_now;
 
+    // Air compressor dryer cutoff sneeze after recharging pressure
+    if (g_telemetry.brake_air_pressure > 1.0f && g_telemetry.brake_air_pressure < 105.0f)
+    {
+        g_air_pressure_dropped = true;
+    }
+    else if (g_air_pressure_dropped && g_telemetry.brake_air_pressure >= 115.0f)
+    {
+        g_air_pressure_dropped = false;
+        g_fmod->set_slot_state("air_cutoff", true, true);
+    }
+
+    // Pneumatic gear shift air sound (Max2712 / Kriechbaum effects/air_gear)
+    if (g_telemetry.gear != g_prev_gear)
+    {
+        if (engine_running && g_telemetry.gear != 0)
+        {
+            g_fmod->set_slot_state("air_gear", true, true);
+        }
+        g_prev_gear = g_telemetry.gear;
+    }
+
+    // Reverse alarm beep
+    const bool reverse_now = (g_telemetry.gear < 0) && engine_running;
+    if (reverse_now && !g_is_reverse_playing)
+    {
+        g_is_reverse_playing = true;
+        g_fmod->set_slot_state("reverse", true, true);
+    }
+    else if (!reverse_now && g_is_reverse_playing)
+    {
+        g_is_reverse_playing = false;
+        g_fmod->set_slot_state("reverse", false);
+    }
+
+    // Retarder stalk click + continuous retarder sound (Max2712 retarder/retarder)
     if (g_telemetry.retarder_level != g_prev_retarder_level)
     {
         g_fmod->set_slot_state("stick_retarder", true);
         g_prev_retarder_level = g_telemetry.retarder_level;
+    }
+    const bool retarder_active = (g_telemetry.retarder_level > 0) && (std::fabs(g_telemetry.speed) > 1.0f);
+    if (retarder_active)
+    {
+        const float steps = static_cast<float>(std::max<uint32_t>(g_telemetry.retarder_steps, 1u));
+        const float ret_norm = std::clamp(static_cast<float>(g_telemetry.retarder_level) / steps, 0.0f, 1.0f);
+        g_fmod->set_slot_parameter("retarder", "retarder", ret_norm);
+        g_fmod->set_global_parameter("retarder", ret_norm);
+        if (!g_is_retarder_playing)
+        {
+            g_is_retarder_playing = true;
+            g_fmod->set_slot_state("retarder", true, true);
+        }
+    }
+    else if (g_is_retarder_playing)
+    {
+        g_is_retarder_playing = false;
+        g_fmod->set_slot_parameter("retarder", "retarder", 0.0f);
+        g_fmod->set_global_parameter("retarder", 0.0f);
+        g_fmod->set_slot_state("retarder", false);
     }
 
     // 4. Warnings
@@ -387,10 +455,14 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     if (g_telemetry.wipers != g_prev_wipers)
     {
         g_fmod->set_slot_state("stick_wipers", true);
+        if (g_telemetry.wipers)
+        {
+            g_fmod->set_slot_state("wipers_up", true, true);
+        }
         g_prev_wipers = g_telemetry.wipers;
     }
 
-    // 6. Tick FMOD (fades, single-path cabin acoustics morph, mute/dim, 1s hot-reload, status heartbeat)
+    // 6. Tick FMOD (fades, single-path cabin acoustics morph, mute/dim, fast 150ms hot-reload, status heartbeat)
     g_fmod->tick(dt, engine_running);
 }
 

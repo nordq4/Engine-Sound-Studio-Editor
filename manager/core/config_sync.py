@@ -194,7 +194,16 @@ def load_plugin_config(plugin_data_dir: Path | None) -> dict[str, Any]:
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            return _deep_merge(DEFAULT_PLUGIN_CONFIG, raw)
+            merged = _deep_merge(DEFAULT_PLUGIN_CONFIG, raw)
+            dsp = merged.setdefault("dsp", {})
+            # Auto-heal corrupt '??' keys captured on non-Latin keyboard layouts & stuck preview overrides
+            for k in ("window_toggle_key", "window_left_open_key", "window_left_close_key",
+                      "window_right_open_key", "window_right_close_key"):
+                if str(dsp.get(k, "")).strip() == "??":
+                    dsp[k] = ""
+            if float(dsp.get("window_open_override", -1.0)) >= 0.0:
+                dsp["window_open_override"] = -1.0
+            return merged
     except Exception as exc:
         logger.warning("Failed reading config.json: %s", exc)
     return copy.deepcopy(DEFAULT_PLUGIN_CONFIG)

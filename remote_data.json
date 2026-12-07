@@ -180,10 +180,10 @@
     "description_en": "TS-Sound-Studio works strictly via the official SCS Telemetry SDK — no memory reading/writing and no DirectX overlays. Safely enjoy custom engine and cabin sounds in multiplayer and convoys.",
     "download_label": "Скачать последний релиз",
     "download_label_en": "Download Latest Release",
-    "download_url": "https://github.com/nordq4/TS-Sound-Studio/releases/latest",
+    "download_url": "https://github.com/nordq4/Engine-Sound-Studio-Editor/releases/latest",
     "badges": ["SCS Telemetry SDK", "MP Safe", "ETS2 + ATS", "LMMP / Convoy Ready"],
     "links": [
-      {"label": "GitHub", "url": "https://github.com/nordq4/TS-Sound-Studio"},
+      {"label": "GitHub", "url": "https://github.com/nordq4/Engine-Sound-Studio-Editor"},
       {"label": "Discord", "url": "https://discord.gg/"},
       {"label": "Telegram", "url": "https://t.me/"}
     ]

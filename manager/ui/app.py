@@ -122,7 +122,7 @@ class TSSoundStudioApp(_BaseWindow):
             on_game_launched=lambda g: self.after(0, lambda: self._on_game_launched(g)),
             on_game_exited=lambda g: self.after(0, lambda: self._on_game_exited(g)),
             on_poll_tick=lambda g: self.after(0, lambda: self._on_monitor_tick(g)),
-            interval_sec=2.0,
+            interval_sec=0.6,
         )
         self.monitor.start()
 
@@ -189,12 +189,12 @@ class TSSoundStudioApp(_BaseWindow):
         )
         self._btn_dim.pack(side="left", padx=(0, 10), pady=10)
 
-        # Right side of top bar: brand title + quick Check Updates button
+        # Right side of top bar: strict brand title + quick Check Updates button
         ctk.CTkLabel(
             self._topbar,
-            text=f"❄  {APP_NAME}  v{APP_VERSION}",
+            text=f"{APP_NAME}  v{APP_VERSION}",
             font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=P.ACCENT_BRIGHT,
+            text_color=P.TEXT_PRIMARY,
         ).pack(side="right", padx=(6, 16))
 
         self._update_download_url: str = ""
@@ -203,11 +203,11 @@ class TSSoundStudioApp(_BaseWindow):
             text="↻ Обновления",
             width=148,
             height=29,
-            fg_color="#283545",
-            hover_color="#33465C",
+            fg_color=P.BG_INPUT,
+            hover_color=P.BG_HOVER,
             border_width=1,
-            border_color=P.ACCENT,
-            text_color=P.ACCENT_BRIGHT,
+            border_color="#495361",
+            text_color=P.TEXT_PRIMARY,
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._on_top_update_clicked,
         )
@@ -722,27 +722,32 @@ class TSSoundStudioApp(_BaseWindow):
             import subprocess
             import webbrowser
 
-            from manager.core.remote_data import download_installer_to_temp
+            try:
+                from manager.core.remote_data import download_installer_to_temp
 
-            def _prog(pct: int) -> None:
-                self.after(0, lambda p=pct: self._btn_top_update.configure(text=f"⏳ Загрузка {p}%..."))
+                def _prog(pct: int) -> None:
+                    self.after(0, lambda p=pct: self._btn_top_update.configure(text=f"⏳ Загрузка {p}%..."))
 
-            exe_path, err = download_installer_to_temp(url, version, progress_cb=_prog)
-            if exe_path and exe_path.exists():
-                def _launch() -> None:
-                    try:
-                        if os.name == "nt":
-                            os.startfile(str(exe_path))  # type: ignore[attr-defined]
-                        else:
-                            subprocess.Popen([str(exe_path)])
-                        self.after(300, self.quit_app)
-                    except Exception:
-                        webbrowser.open(url)
-                        self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal")
+                exe_path, err = download_installer_to_temp(url, version, progress_cb=_prog)
+                if exe_path and exe_path.exists():
+                    def _launch() -> None:
+                        try:
+                            if os.name == "nt":
+                                os.startfile(str(exe_path))  # type: ignore[attr-defined]
+                            else:
+                                subprocess.Popen([str(exe_path)])
+                            self.after(300, self.quit_app)
+                        except Exception:
+                            webbrowser.open(url)
+                            self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal")
 
-                self.after(0, _launch)
-            else:
-                logger.warning("Direct update download failed (%s), falling back to browser", err)
+                    self.after(0, _launch)
+                else:
+                    logger.warning("Direct update download failed (%s), falling back to browser", err)
+                    webbrowser.open(url)
+                    self.after(0, lambda: self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal"))
+            except Exception as exc:
+                logger.error("Unexpected self-update error: %s", exc)
                 webbrowser.open(url)
                 self.after(0, lambda: self._btn_top_update.configure(text=f"⬇ Обновить v{version}", state="normal"))
 
@@ -775,18 +780,18 @@ class TSSoundStudioApp(_BaseWindow):
                 if not self._update_download_url:
                     self._btn_top_update.configure(
                         text=f"↻ {self.i18n.t('launcher_check_updates')}",
-                        fg_color="#283545",
-                        hover_color="#33465C",
-                        border_color=P.ACCENT,
-                        text_color=P.ACCENT_BRIGHT,
+                        fg_color=P.BG_INPUT,
+                        hover_color=P.BG_HOVER,
+                        border_color="#495361",
+                        text_color=P.TEXT_PRIMARY,
                     )
 
             self.after(4000, _reset_btn)
         else:
             self._btn_top_update.configure(
                 text=f"↻ {self.i18n.t('launcher_check_updates')}",
-                fg_color="#283545",
-                hover_color="#33465C",
+                fg_color=P.BG_INPUT,
+                hover_color=P.BG_HOVER,
                 border_color=P.STATUS_ORANGE,
                 text_color=P.STATUS_ORANGE,
             )

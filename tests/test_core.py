@@ -89,7 +89,8 @@ class TestBankManagerAndConflicts(unittest.TestCase):
             self.assertIn("scania_v8", res.imported_banks)
             self.assertTrue((plugin_dir / "scania_v8.bank").exists())
             self.assertTrue((plugin_dir / "scania_v8.bank.guids").exists())
-            self.assertEqual(len(res.wizard_banks), 1)
+            # Single unambiguous custom engine auto-resolves cleanly without nagging popup wizard
+            self.assertEqual(len(res.wizard_banks), 0)
             self.assertEqual(len(res.errors), 1)
             self.assertIn("HashFS", res.errors[0])
 
@@ -114,6 +115,39 @@ class TestBankManagerAndConflicts(unittest.TestCase):
             self.assertEqual(by_name["engine_mid"].conflicts, ["engine"])
             self.assertEqual(by_name["engine_newest"].conflicts, [])  # Last enabled wins!
             self.assertEqual(by_name["cabin_only"].conflicts, [])
+
+    def test_engine_plus_effects_layering_has_no_false_conflict(self) -> None:
+        from manager.core.bank_manager import auto_order_enabled_banks
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td)
+            (pdir / "scania_2016.bank").write_bytes(b"BANK")
+            (pdir / "scania_2016.bank.guids").write_text(
+                "{1df04891-44a8-4e20-b25a-410b2ae5331d} event:/engine/engine\n"
+                "{fdf46d70-bcb3-47be-94fc-572edeca73be} event:/engine/exhaust\n"
+                "{9c37dc7c-be89-4f63-b66a-535b9d0ae152} event:/effects/air_brake\n"
+                "{1e7d3d16-165e-4c09-9f1c-c2430cd6ad39} event:/interior/blinker_on\n"
+                "{30d91d60-30f8-46ac-b104-5a75ca04a8d4} event:/remote/engine\n",
+                encoding="utf-8",
+            )
+            (pdir / "scania_ng_effects.bank").write_bytes(b"BANK")
+            (pdir / "scania_ng_effects.bank.guids").write_text(
+                "{f7ca4725-5e56-42d5-98b3-8431cb59f43d} event:/effects/air_brake\n"
+                "{5083b299-3afd-4e23-b4b1-6bba7cc23137} event:/interior/blinker_on\n"
+                "{a30d7864-40da-4fd4-84c0-e5fcd025fd28} event:/horn/horn_01\n",
+                encoding="utf-8",
+            )
+
+            # Even if effects bank was toggled first, auto_order puts engine bank first and effects bank second
+            ordered = auto_order_enabled_banks(pdir, ["scania_ng_effects", "scania_2016"])
+            self.assertEqual(ordered, ["scania_2016", "scania_ng_effects"])
+
+            entries = list_plugin_banks(pdir, ordered)
+            by_name = {e.name: e for e in entries}
+            self.assertEqual(by_name["scania_2016"].conflicts, [])
+            self.assertEqual(by_name["scania_ng_effects"].conflicts, [])
+            self.assertFalse(by_name["scania_2016"].guid_info.needs_guid_wizard)
+            self.assertFalse(by_name["scania_ng_effects"].guid_info.needs_guid_wizard)
 
 
 class TestGameSoundReplacer(unittest.TestCase):
@@ -196,7 +230,7 @@ class TestSteamWorkshopScanner(unittest.TestCase):
 
 
 class TestConfigAndFeedbackAndAssets(unittest.TestCase):
-    def test_config_roundtrip(self) -> None:
+    def test_config_roundtrip_and_self_healing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             pdir = Path(td)
             cfg = load_plugin_config(pdir)
@@ -205,11 +239,15 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             cfg["default_banks"] = ["scania_v8"]
             cfg["truck_profiles"]["daf.xf"] = ["daf_mx13"]
             cfg["event_mapping"]["scania_v8"] = {"engine": "engine/engine_dc16"}
+            cfg["dsp"]["window_left_close_key"] = "??"
+            cfg["dsp"]["window_open_override"] = 0.8
             self.assertTrue(save_plugin_config(pdir, cfg))
 
             reloaded = load_plugin_config(pdir)
             self.assertTrue(reloaded["plugin_muted"])
             self.assertEqual(reloaded["truck_profiles"]["daf.xf"], ["daf_mx13"])
+            self.assertEqual(reloaded["dsp"]["window_left_close_key"], "")
+            self.assertEqual(reloaded["dsp"]["window_open_override"], -1.0)
             self.assertEqual((pdir / "selected.bank.txt").read_text(encoding="utf-8").strip(), "scania_v8")
 
     def test_feedback_sanitization_and_cooldown(self) -> None:
@@ -246,8 +284,8 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             self.assertNotEqual(i18n.t("status_ready", game="ETS2"), "status_ready")
 
         theme = json.loads((REPO_ROOT / "manager" / "assets" / "theme_frost.json").read_text(encoding="utf-8"))
-        self.assertEqual(theme["CTk"]["fg_color"][0], "#1C1F24")
-        self.assertEqual(theme["CTkButton"]["fg_color"][0], "#A8D8F0")
+        self.assertEqual(theme["CTk"]["fg_color"][0], "#15171A")
+        self.assertEqual(theme["CTkButton"]["fg_color"][0], "#48586A")
 
         remote = json.loads((REPO_ROOT / "remote_data.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(remote["catalog"]), 8)
@@ -291,6 +329,59 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             {"engine_group": False, "interior": True, "environment": False, "navigation": False},
         )
 
+    def test_max2712_slavjerry_kriechbaum_real_guids_autodetection(self) -> None:
+        max2712_guids = """
+        {132666f9-6525-4b4a-bbb0-7556725bc655} bank:/6series_effects
+        {2c1583dd-9c75-49c4-8566-e687eca5db65} bank:/scania_eu6_410
+        {5cbcb445-692f-4d93-976d-62f32c6e6692} bank:/scania_v8
+        {f7ca4725-5e56-42d5-98b3-8431cb59f43d} event:/effects/air_brake
+        {34fb8686-fbd8-4d66-8e82-fead051ca150} event:/effects/air_cutoff
+        {fbae6c9b-eafe-4766-8a6b-b442ccaa82be} event:/effects/air_gear
+        {176ee212-4837-4884-89c1-0ef67de30129} event:/engine_dc13/engine
+        {3284f429-e473-4203-9ff3-271f6d14c246} event:/engine_dc13/exhaust
+        {8c9cf8b4-a939-4e6f-8d37-d41a7b30d2a3} event:/eng
+        {ac8d0643-2c62-462d-b2d4-f87abe3174b4} event:/engine_dc16/engine
+        {6da92cbc-a415-403d-88ef-78bb956b37fb} event:/engine_dc16/exhaust
+        {09e04f40-1ad3-4e0b-a03a-9d60646673d8} event:/engine_dc16/turbo
+        {a30d7864-40da-4fd4-84c0-e5fcd025fd28} event:/horn/horn_01
+        {5083b299-3afd-4e23-b4b1-6bba7cc23137} event:/interior/blinker_on
+        {ef7e8652-4f07-4f2e-8161-9745ee2942fe} event:/remote_dc13/engine
+        {9db9c6af-e4cf-48ee-bcd1-94f6b58c580b} event:/remote_dc16/engine
+        {b1d283d0-2473-4b9e-9b18-222ae2da847b} event:/retarder/retarder
+        """
+        fx = parse_guids_text("6series_effects", max2712_guids)
+        v8 = parse_guids_text("scania_v8", max2712_guids)
+        eu6 = parse_guids_text("scania_eu6_410", max2712_guids)
+
+        self.assertTrue(fx.is_effects_only)
+        self.assertNotIn("engine", fx.categories)
+        self.assertIn("brakes", fx.categories)
+        self.assertIn("horn", fx.categories)
+        self.assertFalse(fx.needs_guid_wizard)
+
+        self.assertTrue(v8.is_engine_bank)
+        self.assertEqual(v8.engine_candidates, ["engine_dc16/engine"])
+        self.assertFalse(v8.needs_guid_wizard)
+
+        self.assertTrue(eu6.is_engine_bank)
+        self.assertEqual(eu6.engine_candidates, ["engine_dc13/engine"])
+        self.assertFalse(eu6.needs_guid_wizard)
+
+        # Slav Jerry c15_6nz (standard engine + engine1 + remote/engine -> NO wizard popup!)
+        slav_guids = """
+        {4bbf4301-8e8d-47ca-810c-9766d0703d93} bank:/c15_6nz
+        {e917bd01-cd42-4e11-a2da-eae92a9f91cf} event:/engine/engine
+        {e9ccf1cc-4bdf-4db4-b76e-2d4e4f237e87} event:/engine/exhaust
+        {85f76bbb-c5fd-4a9b-a50c-6300e4a879e9} event:/engine/turbo
+        {5d2c9614-6168-479d-93a5-c0bcae0c747a} event:/engine1/engine
+        {051a08f3-12f2-4bd1-b6ad-330442ce26d8} event:/remote/engine
+        {c132e460-d9f7-4fce-95ea-10a5dabf4214} event:/remote/engine1
+        """
+        sj = parse_guids_text("c15_6nz", slav_guids)
+        self.assertTrue(sj.is_engine_bank)
+        self.assertNotIn("remote/engine", sj.engine_candidates)
+        self.assertFalse(sj.needs_guid_wizard)
+
     def test_shared_project_guids_binary_filtering_effects_vs_engine(self) -> None:
         import uuid
         from manager.core.guid_parser import parse_guids_text, summarize_bank_scope
@@ -301,9 +392,7 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             f"{{{eng_guid}}} event:/engine_dc13/engine\n"
             f"{{{fx_guid}}} event:/interior/air_brake\n"
         )
-        # Simulated RIFF FMOD binary for scania_ng_effects.bank containing ONLY fx_guid
         fx_bank_bin = b"RIFF" + b"\x00" * 300 + uuid.UUID(fx_guid).bytes_le + b"\x00" * 64
-        # Simulated RIFF FMOD binary for scania_2016.bank containing ONLY eng_guid
         eng_bank_bin = b"RIFF" + b"\x00" * 300 + uuid.UUID(eng_guid).bytes_le + b"\x00" * 64
 
         fx_parsed = parse_guids_text("scania_ng_effects", shared_guids_txt, bank_binary_bytes=fx_bank_bin)
@@ -315,12 +404,53 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
 
         self.assertIn("engine", eng_parsed.categories)
         self.assertNotIn("brakes", eng_parsed.categories)
-        self.assertTrue(eng_parsed.needs_guid_wizard)
+        self.assertFalse(eng_parsed.needs_guid_wizard)
 
-        # Also test English localization of summarize_bank_scope
         i18n = I18nManager(REPO_ROOT / "manager" / "assets" / "locales.json")
         i18n.set_language("en")
         self.assertEqual(summarize_bank_scope(fx_parsed, i18n.t), "Applies to: Air Brake")
+
+    def test_self_updater_download_progress_reaches_100(self) -> None:
+        import http.server
+        import threading
+        from manager.core.remote_data import download_installer_to_temp
+
+        payload = b"MZ" + b"\x90" * 262144  # 256 KB fake installer
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.handle_request, daemon=True)
+        t.start()
+
+        progress_points: list[int] = []
+        path, status = download_installer_to_temp(
+            f"http://127.0.0.1:{port}/TS-Sound-Studio-v3.0.0-Setup.exe",
+            "3.0.0-test",
+            progress_cb=progress_points.append,
+        )
+        t.join(timeout=3.0)
+        srv.server_close()
+
+        self.assertEqual(status, "OK")
+        self.assertIsNotNone(path)
+        assert path is not None
+        try:
+            self.assertTrue(path.exists())
+            self.assertEqual(path.stat().st_size, len(payload))
+            self.assertIn(100, progress_points)
+            self.assertGreater(len(progress_points), 0)
+        finally:
+            path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

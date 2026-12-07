@@ -13,7 +13,15 @@
 namespace common
 {
     inline constexpr const char* plugin_name = "TS-Sound-Studio";
-    inline constexpr const char* plugin_version = "2.3.1";
+    inline constexpr const char* plugin_version = "3.0.0";
+
+    inline bool is_remote_event(const std::string& lower_path)
+    {
+        return (lower_path.rfind("remote/", 0) == 0 ||
+                lower_path.rfind("remote_", 0) == 0 ||
+                lower_path.find("/remote/") != std::string::npos ||
+                lower_path.find("/remote_") != std::string::npos);
+    }
 
     inline FMOD_GUID get_guid(const std::string& s_guid)
     {

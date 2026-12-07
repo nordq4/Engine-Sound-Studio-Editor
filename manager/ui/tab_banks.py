@@ -9,10 +9,10 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from manager.core.bank_manager import BankEntry, delete_bank, list_plugin_banks
+from manager.core.bank_manager import BankEntry, auto_order_enabled_banks, delete_bank, list_plugin_banks
 from manager.core.config_sync import trigger_bank_reload
 from manager.core.game_sound_replacer import apply_stock_sound_replacement, restore_stock_sounds
-from manager.core.guid_parser import compute_stock_flags_for_banks, summarize_bank_scope
+from manager.core.guid_parser import compute_stock_flags_for_banks, is_effects_only_bank_name, summarize_bank_scope
 from manager.core.steam_finder import scan_steam_workshop
 from manager.core.truck_catalog import get_trucks_for_game
 from manager.ui import palette as P
@@ -34,7 +34,7 @@ class BanksTab(ctk.CTkFrame):
 
     def _build_ui(self) -> None:
         # 1. Top Toolbar (Clean in standard mode, expanded in Pro Mode)
-        self._toolbar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
+        self._toolbar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=6, border_width=1, border_color=P.BORDER)
         self._toolbar.pack(fill="x", pady=(0, 8))
 
         self._btn_import = ctk.CTkButton(self._toolbar, text="", width=148, height=30, command=self._on_import_dialog)
@@ -74,7 +74,7 @@ class BanksTab(ctk.CTkFrame):
             command=self._on_open_folder,
         )
 
-        # Right side of toolbar: Pro Mode switch
+        # Right side of toolbar: Pro Mode switch + discreet hint
         self._pro_var = ctk.BooleanVar(value=self.app.is_pro_mode())
         self._sw_pro = ctk.CTkSwitch(
             self._toolbar,
@@ -85,6 +85,14 @@ class BanksTab(ctk.CTkFrame):
             command=lambda: self.app.set_pro_mode(bool(self._pro_var.get())),
         )
         self._sw_pro.pack(side="right", padx=(8, 14), pady=9)
+
+        self._lbl_pro_hint = ctk.CTkLabel(
+            self._toolbar,
+            text="Профили, Workshop и GUID — в «Режим профи»",
+            font=ctk.CTkFont(size=11),
+            text_color=P.TEXT_MUTED,
+        )
+        self._lbl_pro_hint.pack(side="right", padx=(6, 4), pady=9)
 
         # 2. Pro-only Per-Truck Profile Selector bar
         self._profile_bar = ctk.CTkFrame(self, fg_color=P.BG_CARD, corner_radius=8, border_width=1, border_color=P.BORDER)
@@ -205,6 +213,7 @@ class BanksTab(ctk.CTkFrame):
         self._pro_var.set(pro)
 
         if pro:
+            self._lbl_pro_hint.pack_forget()
             self._btn_workshop.pack(side="left", padx=6, pady=9)
             self._btn_open_dir.pack(side="left", padx=6, pady=9)
             self._profile_bar.pack(fill="x", pady=(0, 8), after=self._toolbar)
@@ -214,11 +223,16 @@ class BanksTab(ctk.CTkFrame):
             self._btn_open_dir.pack_forget()
             self._profile_bar.pack_forget()
             self._btn_pick_docs.pack_forget()
+            self._lbl_pro_hint.pack(side="right", padx=(6, 4), pady=9)
 
         self.refresh_banks()
 
     def refresh_texts(self) -> None:
         self._sw_pro.configure(text=self._t("pro_mode"))
+        if self.app.i18n.language == "ru":
+            self._lbl_pro_hint.configure(text="Профили, Workshop и GUID — в «Режим профи»")
+        else:
+            self._lbl_pro_hint.configure(text=f"Profiles, Workshop & GUID → {self._t('pro_mode')}")
         self._btn_import.configure(text=f"+ {self._t('btn_import_files')}")
         self._btn_workshop.configure(text=f"Steam: {self._t('btn_scan_workshop')}")
         self._btn_reload.configure(text=f"↻ {self._t('btn_reload_banks')}")
@@ -315,6 +329,10 @@ class BanksTab(ctk.CTkFrame):
             ).pack(pady=40)
             return
 
+        has_engine_active = any(e.enabled and e.guid_info.is_engine_bank for e in self._bank_entries)
+        has_effects_active = any(e.enabled and e.guid_info.is_effects_only for e in self._bank_entries)
+        self._is_layered_pair = has_engine_active and has_effects_active
+
         for idx, entry in enumerate(self._bank_entries):
             self._render_bank_card(entry, idx, len(enabled_list))
 
@@ -326,11 +344,11 @@ class BanksTab(ctk.CTkFrame):
             card_fg = P.CONFLICT_BG
             card_border = P.CONFLICT_BORDER
         elif entry.enabled:
-            card_fg = "#212730"
-            card_border = "#42586E"
+            card_fg = "#22262D"
+            card_border = "#485362"
         else:
-            card_fg = "#1E2228"
-            card_border = "#2E343E"
+            card_fg = "#1B1E23"
+            card_border = "#2B303A"
 
         card = ctk.CTkFrame(
             self._banks_scroll,
@@ -372,7 +390,7 @@ class BanksTab(ctk.CTkFrame):
             title_line,
             text=status_badge,
             font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=P.ACCENT_BRIGHT if entry.enabled else "#6E7784",
+            text_color=P.STATUS_GREEN if entry.enabled else "#67707D",
         ).pack(side="left", padx=(10, 0))
 
         if is_conflict:
@@ -383,18 +401,26 @@ class BanksTab(ctk.CTkFrame):
                 font=ctk.CTkFont(size=10, weight="bold"),
                 text_color=P.CONFLICT_TEXT,
             ).pack(side="left", padx=(6, 0))
+        elif entry.enabled and getattr(self, "_is_layered_pair", False):
+            role_note = "Совместно: слой эффектов" if entry.guid_info.is_effects_only else "Совместно: двигатель"
+            ctk.CTkLabel(
+                title_line,
+                text=f"  •  {role_note}",
+                font=ctk.CTkFont(size=10),
+                text_color=P.TEXT_MUTED,
+            ).pack(side="left", padx=(6, 0))
 
         # Strict localized classification line directly beneath bank name
         scope_line = summarize_bank_scope(entry.guid_info, self._t)
         mapped = self.app.plugin_config.get("event_mapping", {}).get(entry.name)
-        if mapped:
+        if mapped and not is_effects_only_bank_name(entry.name):
             scope_line += "  [Custom GUID]"
 
         ctk.CTkLabel(
             mid,
             text=scope_line,
             font=ctk.CTkFont(size=11),
-            text_color="#B2C3D4" if entry.enabled else "#7F8896",
+            text_color="#A8B3C2" if entry.enabled else "#76808E",
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
 
@@ -516,6 +542,12 @@ class BanksTab(ctk.CTkFrame):
                 banks.append(bank_name)
         else:
             banks = [b for b in banks if b != bank_name]
+
+        # Auto-layer: keep Engine banks first and Effects-only banks second so both work together seamlessly!
+        plugin_dir = self.app.get_active_plugin_data_dir()
+        if plugin_dir and len(banks) > 1:
+            banks = auto_order_enabled_banks(plugin_dir, banks)
+
         self._set_active_enabled_list(banks)
         self.refresh_banks()
         self.sync_stock_with_active_banks(apply_to_disk=True)

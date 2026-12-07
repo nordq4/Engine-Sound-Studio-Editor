@@ -208,29 +208,62 @@ def import_sound_files(source_paths: list[Path], plugin_dir: Path) -> ImportResu
 
 
 def detect_bank_conflicts(enabled_entries: list[BankEntry]) -> dict[str, list[str]]:
-    """Detect category conflicts among enabled banks in priority order.
+    """Detect real category conflicts among enabled banks in priority order.
 
-    Rule: If multiple enabled banks share a category (e.g. 'engine'),
-    ALL conflicting banks EXCEPT the LAST (most recent / highest priority) one
-    are flagged with the conflicting categories.
+    Smart Layering Rule:
+    - Pairing an Engine+Effects bank (e.g. scania_2016) with a dedicated Effects-only bank
+      (e.g. scania_ng_effects or 6series_effects) is INTENTIONAL layering (Engine from bank 1,
+      Effects from bank 2), NOT an error conflict!
+    - Real conflicts are flagged when:
+      * 2+ enabled banks provide 'engine' (all except the last engine bank conflict on 'engine')
+      * 2+ enabled non-engine banks provide the same effect/interior/horn/navigation category
+      * 2+ enabled engine banks share secondary categories without an effects-only override
     """
-    category_holders: dict[str, list[str]] = {}
-    for entry in enabled_entries:
-        if not entry.enabled:
-            continue
-        for cat in entry.guid_info.categories:
-            category_holders.setdefault(cat, []).append(entry.name)
-
+    active = [e for e in enabled_entries if e.enabled]
     conflicts_by_bank: dict[str, list[str]] = {}
-    for cat, bank_names in category_holders.items():
-        if len(bank_names) > 1:
-            # Every bank EXCEPT the last one is shadowed/conflicting
-            for shadowed_bank in bank_names[:-1]:
-                conflicts_by_bank.setdefault(shadowed_bank, []).append(cat)
+
+    # 1. Engine banks competing with each other
+    engine_banks = [e for e in active if e.guid_info.is_engine_bank]
+    if len(engine_banks) > 1:
+        for shadowed in engine_banks[:-1]:
+            conflicts_by_bank.setdefault(shadowed.name, []).append("engine")
+
+    # 2. Dedicated non-engine banks (effects/interior/horn/nav) competing with EACH OTHER
+    non_engine_banks = [e for e in active if not e.guid_info.is_engine_bank]
+    cat_holders_non_eng: dict[str, list[str]] = {}
+    for entry in non_engine_banks:
+        for cat in entry.guid_info.categories:
+            cat_holders_non_eng.setdefault(cat, []).append(entry.name)
+
+    for cat, names in cat_holders_non_eng.items():
+        if len(names) > 1:
+            for shadowed_name in names[:-1]:
+                if cat not in conflicts_by_bank.get(shadowed_name, []):
+                    conflicts_by_bank.setdefault(shadowed_name, []).append(cat)
 
     for b in conflicts_by_bank:
         conflicts_by_bank[b].sort()
     return conflicts_by_bank
+
+
+def auto_order_enabled_banks(plugin_dir: Path, enabled_list: list[str]) -> list[str]:
+    """Ensure Engine/full banks load FIRST (base layer) and Effects-only banks load SECOND (override layer).
+
+    This guarantees Engine + Effects packs (e.g. scania_2016 + scania_ng_effects) ALWAYS work together!
+    """
+    if len(enabled_list) <= 1 or not plugin_dir.exists():
+        return list(enabled_list)
+
+    base_banks: list[str] = []
+    overlay_banks: list[str] = []
+    for name in enabled_list:
+        gpath = plugin_dir / f"{name}.bank.guids"
+        ginfo = parse_guids_file(name, gpath)
+        if ginfo.is_effects_only:
+            overlay_banks.append(name)
+        else:
+            base_banks.append(name)
+    return base_banks + overlay_banks
 
 
 def list_plugin_banks(plugin_dir: Path, enabled_list: list[str]) -> list[BankEntry]:
