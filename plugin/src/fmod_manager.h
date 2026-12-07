@@ -18,20 +18,6 @@ struct audio_driver_info_t
     std::string name;
 };
 
-struct input_bindings_snapshot_t
-{
-    int mute_vk = 0;
-    int dim_vk = 0;
-    bool dsp_enabled = false;
-    bool camera_tracking = false;
-    int win_toggle_vk = 0;
-    int win_l_open_vk = 0;
-    int win_l_close_vk = 0;
-    int win_r_open_vk = 0;
-    int win_r_close_vk = 0;
-    int cam_vks[10] = {0}; // 0..8 = cam0..cam8, 9 = camcycle
-};
-
 class fmod_manager
 {
     FMOD::System* core_system_ = nullptr;
@@ -40,7 +26,7 @@ class fmod_manager
     std::vector<FMOD::Studio::Bank*> loaded_mod_banks_;
     std::vector<std::string> loaded_bank_names_;
 
-    // Software DSP chain: Master Bass EQ + Dedicated Exterior Bus Cabin Muffling & Stereo Pan
+    // Software DSP chain: Master Bass EQ + Pure Butterworth 24dB/oct Lowpass (Q=0.707) + Subtle Stereo Pan
     FMOD::ChannelGroup* master_channel_group_ = nullptr;
     FMOD::ChannelGroup* muffle_target_group_ = nullptr;
     FMOD::DSP* dsp_three_eq_ = nullptr;
@@ -60,21 +46,33 @@ class fmod_manager
     std::vector<audio_driver_info_t> drivers_;
     int current_driver_index_ = 0;
 
-    // Runtime states
+    // Runtime acoustics states (driven directly by ETS2 sound_library_t memory + SCS head_offset telemetry)
     bool game_paused_ = false;
     bool window_focused_ = true;
     bool runtime_muted_ = false;
     bool runtime_dimmed_ = false;
+    bool mem_source_ok_ = false;
     bool camera_outside_ = false;
-    int camera_mode_ = 1; // 1=Cabin, 2=Chase, 3=Top, 4=Roof, 5=LeanOut, 6=Bumper, 7=Wheel, 8=Cine, 0=Free
+    bool interior_camera_ = true;
+    int camera_mode_ = 1; // 1=Cabin, 2=Exterior
+    bool head_outside_cabin_ = false; // True when driver leans head out the window in Camera #1 (SCS head_offset)
+    bool has_head_default_pos_ = false;
+    float head_default_x_ = 0.0f;
+    float head_default_y_ = 0.0f;
+    float head_default_z_ = 0.0f;
+    float head_offset_x_ = 0.0f;
+    float head_offset_y_ = 0.0f;
+    float head_offset_z_ = 0.0f;
     float head_yaw_rad_ = 0.0f;
     float head_pitch_rad_ = 0.0f;
     float focus_fade_gain_ = 1.0f;
-    float current_window_open_ = 0.0f;
-    float smooth_openness_ = 0.0f;
+    float current_window_open_ = 0.0f; // window_pos = max(wnd_left_, wnd_right_) in [0.0..1.0]
+    float effective_open_ = 0.0f;      // max(window_pos, outside_factor)
+    float smooth_openness_ = 0.0f;     // ~150ms smoothed openness for click-free LPF & gain transitions
     float smooth_interior_gain_ = 1.0f;
     float smooth_pan_ = 0.0f;
-    float current_cutoff_hz_ = 18000.0f;
+    float current_cutoff_hz_ = 20000.0f;
+    bool lpf_bypassed_ = true;
     float wnd_left_ = 0.0f;
     float wnd_right_ = 0.0f;
     bool engine_running_active_ = false;
@@ -82,23 +80,8 @@ class fmod_manager
     float last_load_ = 0.0f;
     float last_turbo_ = 0.0f;
 
-    // Auto-detected ETS2/ATS controls.sii window & camera keys (fallback when config keys are blank or invalid)
-    std::string auto_win_left_open_;
-    std::string auto_win_left_close_;
-    std::string auto_win_right_open_;
-    std::string auto_win_right_close_;
-    std::unordered_map<std::string, std::string> auto_camera_keys_;
-    std::string controls_source_;
-
-    // Thread-safe snapshot of resolved VK bindings for the dedicated 60 Hz background key listener thread
-    mutable std::mutex bindings_mutex_;
-    input_bindings_snapshot_t bindings_snapshot_{};
-
-    // Redundant live_input.json fallback (from Python GlobalKeyListener) when no direct C++ key event occurred recently
-    std::chrono::steady_clock::time_point last_direct_input_time_{};
-    bool has_direct_input_ = false;
-    std::chrono::steady_clock::time_point last_live_input_check_{};
-    int64_t last_live_input_seq_ = -1;
+    // Lock-free Windows Shared Memory publisher for Python UI live readout (display-only)
+    shared_acoustics_writer shared_acoustics_;
 
     // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
     std::string current_truck_id_;
@@ -130,9 +113,7 @@ class fmod_manager
     void sanitize_master_bank_dsps(bool lock_buses = false);
     void apply_3d_source_positions();
     void update_3d_listener();
-    void auto_detect_window_keys_from_scs();
-    void refresh_input_bindings_snapshot();
-    void check_live_input_file();
+    void publish_shared_acoustics(bool connected = true);
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
@@ -170,21 +151,14 @@ public:
     bool is_dimmed() const { return runtime_dimmed_; }
     bool is_game_paused() const { return game_paused_; }
 
-    // Camera, head rotation & window state for single-path smooth cabin acoustics & 3D perspective
-    void set_camera_outside(bool outside);
-    void set_camera_mode(int mode);
-    void cycle_camera_mode();
-    bool is_camera_outside() const { return camera_outside_; }
-    int get_camera_mode() const { return camera_mode_; }
-    void set_head_rotation(float yaw_rad, float pitch_rad);
-    void set_window_positions(float left, float right);
-    void toggle_windows_open();
+    // Direct ETS2/ATS memory + SCS telemetry acoustics inputs (no keybinds or controls.sii required!)
+    void apply_game_acoustics_state(const scs_sound_state_t& state, bool mem_valid);
+    void set_head_default_position(float x, float y, float z);
+    void set_head_state(float off_x, float off_y, float off_z, float yaw_rad, float pitch_rad);
+    bool is_outside() const { return camera_outside_ || head_outside_cabin_; }
+    bool is_head_outside_cabin() const { return head_outside_cabin_; }
     float get_window_left() const { return wnd_left_; }
     float get_window_right() const { return wnd_right_; }
-    std::string get_effective_window_key(int which) const; // 0=L_open, 1=L_close, 2=R_open, 3=R_close
-    std::string get_effective_camera_key(int slot) const;  // 0..8 = cam0..cam8, 9 = camcycle
-    input_bindings_snapshot_t get_input_bindings_snapshot() const;
-    void mark_direct_input_activity();
 
     // Truck configuration callback
     void on_truck_changed(const std::string& truck_id,

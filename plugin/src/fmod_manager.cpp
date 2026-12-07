@@ -82,6 +82,8 @@ fmod_manager::fmod_manager(const scs_log_t scs_log, const std::string& game_id)
 
 fmod_manager::~fmod_manager()
 {
+    publish_shared_acoustics(false);
+    shared_acoustics_.close();
     write_runtime_status(false);
     unload_mod_banks();
     release_dsp_chain();
@@ -323,29 +325,19 @@ void fmod_manager::setup_dsp_chain()
         master_channel_group_->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_three_eq_);
     }
 
-    // 2. Single-Path Studio Cabin Muffling Filter (Butterworth 24dB/oct Low-Pass + warm cabin insulation)
+    // 2. Single-Path Studio Cabin Muffling Filter (Pure Butterworth 24dB/oct Low-Pass, Q=0.707, zero resonance)
     // Attached at DSP_HEAD on bus:/outside/exterior once master.bank is loaded (fallback: bus:/outside -> Master).
     if (core_system_->createDSPByType(FMOD_DSP_TYPE_MULTIBAND_EQ, &dsp_cabin_muffle_) == FMOD_OK && dsp_cabin_muffle_ != nullptr)
     {
-        // Band A: Maximally flat Butterworth 24dB/oct low-pass (Q=0.707 = ZERO resonant tin-can peak, authentic cab glass!)
+        // Band A: Maximally flat Butterworth 24dB/oct low-pass (Q=0.707 = ZERO resonant tin-can peak!)
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_24DB);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 750.0f);
+        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, 1200.0f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
         dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_GAIN, 0.0f);
 
-        // Band B: High-shelf exterior hiss/clatter damping above 1400 Hz when cabin is closed
-        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_HIGHSHELF);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY, 1400.0f);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_Q, 0.707f);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, 0.0f);
-
-        // Band C: Warm low-shelf diesel body retention inside closed cab (110 Hz, Q=0.707)
-        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_LOWSHELF);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, 110.0f);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_Q, 0.707f);
-        dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, 0.0f);
-
-        // Disable unused bands D & E
+        // Disable bands B, C, D, E so NO secondary shelves or bandpass coloration can ever create a "tin can" sound
+        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_B_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
+        dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_D_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
         dsp_cabin_muffle_->setParameterInt(FMOD_DSP_MULTIBAND_EQ_E_FILTER, FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED);
 
@@ -593,7 +585,6 @@ void fmod_manager::update_dsp_parameters()
 
     const auto& d = config->dsp;
     const float openness = std::clamp(smooth_openness_, 0.0f, 1.0f);
-    const float muffle = 1.0f - openness; // 1.0 = closed cabin, 0.0 = open window or exterior camera
 
     // 1. Optional Master Bass Boost EQ (12dB/oct; works whenever bass_gain_db != 0, 100% bypassed when 0.0 dB)
     if (dsp_three_eq_ != nullptr)
@@ -611,57 +602,46 @@ void fmod_manager::update_dsp_parameters()
         }
     }
 
-    // 2. Single-Path 24dB Butterworth Cabin Muffling & Distance Air Filter (respects exact closed/open Hz directly!)
+    // 2. Single-Path Pure Butterworth 24dB/oct Low-Pass (FMOD_DSP_TYPE_MULTIBAND_EQ, Q=0.707f, ZERO resonance/tin-can)
     if (dsp_cabin_muffle_ != nullptr)
     {
+        const bool acoustics_active = (d.enabled || d.camera_tracking);
+        const bool outside_now = camera_outside_ || head_outside_cabin_;
         const float f_closed = std::clamp(d.cabin_muffle_hz, 200.0f, 6000.0f);
-        float f_open = std::clamp(d.open_window_hz, f_closed, 20000.0f);
+        // When outside or leaning out, target ceiling is always 20000 Hz for completely uncolored audio
+        const float f_open = outside_now
+                                 ? 20000.0f
+                                 : std::clamp(d.open_window_hz, std::max(f_closed, 6000.0f), 20000.0f);
         const float strength = std::clamp(d.muffle_strength, 0.0f, 1.0f);
 
-        // Subtle natural high-frequency air absorption for elevated/distant exterior cameras (#3 Top, #8 Cinematic, #0 Free)
-        float dist_high_damp_db = 0.0f;
-        if (camera_outside_)
+        // Smooth logarithmic cutoff interpolation between f_closed and f_open (zero clicks / zero wah-wah artifacts)
+        const float log_closed = std::log(f_closed);
+        const float log_open = std::log(f_open);
+        const float cutoff_hz = std::clamp(std::exp(log_closed + (log_open - log_closed) * openness), f_closed, f_open);
+
+        // Exact bypass rule:
+        //   effective_open / smooth_openness >= 0.99f -> setBypass(true) so signal passes 100% pure with zero phase shift!
+        //   smooth_openness < 0.99f                   -> setBypass(false) with pure Butterworth Q = 0.707f
+        const bool should_bypass = !acoustics_active || (strength <= 0.01f) || (openness >= 0.99f);
+
+        lpf_bypassed_ = should_bypass;
+        current_cutoff_hz_ = should_bypass ? 20000.0f : cutoff_hz;
+
+        dsp_cabin_muffle_->setBypass(should_bypass);
+        if (!should_bypass)
         {
-            if (camera_mode_ == 3) // Top-down elevated view
-            {
-                f_open = std::min(f_open, 10500.0f);
-                dist_high_damp_db = -2.5f;
-            }
-            else if (camera_mode_ == 8 || camera_mode_ == 0) // Cinematic / Free distance view
-            {
-                f_open = std::min(f_open, 12500.0f);
-                dist_high_damp_db = -1.5f;
-            }
-        }
-
-        // Directly honor user's chosen closed Hz when cabin is closed; sweep logarithmically to f_open when open/outside!
-        const float cutoff_hz = std::clamp(f_closed * std::pow(f_open / f_closed, openness), f_closed, f_open);
-        current_cutoff_hz_ = cutoff_hz;
-
-        const float eff_muffle = muffle * strength;
-        const bool is_transparent = (cutoff_hz >= 17500.0f && eff_muffle < 0.01f && dist_high_damp_db > -0.1f);
-        const bool active = (d.enabled || d.camera_tracking) && (strength > 0.01f || dist_high_damp_db < -0.1f) && !is_transparent;
-
-        dsp_cabin_muffle_->setBypass(!active);
-        if (active)
-        {
-            const float high_damp_db = -14.0f * eff_muffle + dist_high_damp_db * openness;
-            const float warm_low_db = 2.0f * eff_muffle;
-
+            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
             dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, cutoff_hz);
-            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_B_GAIN, high_damp_db);
-            dsp_cabin_muffle_->setParameterFloat(FMOD_DSP_MULTIBAND_EQ_C_GAIN, warm_low_db);
         }
     }
 
-    // 3. Subtle Directional Stereo Pan (open left/right window + head turn + lean-out camera #5)
+    // 3. Subtle Directional Stereo Pan (open left/right window + head turn + lean-out)
     if (dsp_pan_ != nullptr)
     {
         const bool pan_active = (d.enabled || d.camera_tracking) && (std::fabs(smooth_pan_) > 0.01f);
         dsp_pan_->setBypass(!pan_active);
         if (pan_active)
         {
-            // FMOD_DSP_PAN_2D_STEREO_POSITION takes [-100.0 .. +100.0]
             dsp_pan_->setParameterFloat(FMOD_DSP_PAN_2D_STEREO_POSITION, std::clamp(smooth_pan_ * 100.0f, -45.0f, 45.0f));
         }
     }
@@ -671,51 +651,38 @@ void fmod_manager::update_acoustics(const float dt)
 {
     if (config == nullptr) return;
 
-    float target_openness = 0.0f;
-    if (camera_outside_)
-    {
-        target_openness = 1.0f;
-    }
-    else
-    {
-        target_openness = std::clamp(current_window_open_, 0.0f, 1.0f);
-    }
+    // Combined effective openness (100% in C++, independent of keyboard/wheel/gamepad bindings):
+    //   outside_factor = 1.0f if exterior camera OR driver head leaning outside cabin boundary
+    //   window_pos     = continuous [0.0..1.0] read directly from ETS2/ATS sound_library_t
+    //   effective_open = max(window_pos, outside_factor)
+    const float outside_factor = (camera_outside_ || head_outside_cabin_) ? 1.0f : 0.0f;
+    const float window_pos = std::clamp(current_window_open_, 0.0f, 1.0f);
+    effective_open_ = std::max(window_pos, outside_factor);
 
-    // Responsive single-path transition (~0.10s gentle anti-click glide on camera switches,
-    // while seamlessly tracking the ~1.67s smooth window roll animation without sluggish lag)
-    constexpr float morph_rate = 10.0f;
-    const float open_step = std::clamp(dt, 0.001f, 0.1f) * morph_rate;
+    // Smooth ~150ms exponential lerp (tau = 0.05s -> 95% settled in 150ms; silky-smooth, zero clicks)
+    const float clamped_dt = std::clamp(dt, 0.001f, 0.1f);
+    const float alpha = 1.0f - std::exp(-clamped_dt / 0.05f);
     const float prev_open = smooth_openness_;
-    if (smooth_openness_ < target_openness)
+    smooth_openness_ += (effective_open_ - smooth_openness_) * alpha;
+    if (std::fabs(effective_open_ - smooth_openness_) < 0.0005f)
     {
-        smooth_openness_ = std::min(target_openness, smooth_openness_ + open_step);
-    }
-    else if (smooth_openness_ > target_openness)
-    {
-        smooth_openness_ = std::max(target_openness, smooth_openness_ - open_step);
+        smooth_openness_ = effective_open_;
     }
 
     // Smoothly attenuate interior cabin clicks/blinkers when camera is outside the cab
-    const float target_int = camera_outside_ ? 0.15f : 1.0f;
-    const float int_step = std::clamp(dt, 0.001f, 0.1f) * 5.0f;
+    const float target_int = camera_outside_ ? 0.15f : (head_outside_cabin_ ? 0.55f : 1.0f);
     const float prev_int = smooth_interior_gain_;
-    if (smooth_interior_gain_ < target_int)
+    smooth_interior_gain_ += (target_int - smooth_interior_gain_) * alpha;
+    if (std::fabs(target_int - smooth_interior_gain_) < 0.001f)
     {
-        smooth_interior_gain_ = std::min(target_int, smooth_interior_gain_ + int_step);
-    }
-    else if (smooth_interior_gain_ > target_int)
-    {
-        smooth_interior_gain_ = std::max(target_int, smooth_interior_gain_ - int_step);
+        smooth_interior_gain_ = target_int;
     }
 
-    // Target directional stereo pan:
-    // - Lean-out left window camera (#5) -> slight left bias
-    // - Open left vs right window inside cabin -> shifts gently toward open window side
-    // - Turning head left/right inside cabin -> engine shifts smoothly to opposite ear
+    // Subtle directional stereo pan (open left/right window, lean-out, or head turn inside cab)
     float target_pan = 0.0f;
-    if (camera_mode_ == 5)
+    if (head_outside_cabin_)
     {
-        target_pan = -0.22f;
+        target_pan = (head_offset_x_ < 0.0f) ? 0.16f : -0.16f;
     }
     else if (!camera_outside_)
     {
@@ -724,475 +691,36 @@ void fmod_manager::update_acoustics(const float dt)
         target_pan = std::clamp(win_diff + head_pan, -0.35f, 0.35f);
     }
 
-    const float pan_step = std::clamp(dt, 0.001f, 0.1f) * 5.0f;
     const float prev_pan = smooth_pan_;
-    if (smooth_pan_ < target_pan)
-    {
-        smooth_pan_ = std::min(target_pan, smooth_pan_ + pan_step);
-    }
-    else if (smooth_pan_ > target_pan)
-    {
-        smooth_pan_ = std::max(target_pan, smooth_pan_ - pan_step);
-    }
+    smooth_pan_ += (target_pan - smooth_pan_) * alpha;
 
-    if (!common::cmpf(prev_open, smooth_openness_, 0.0005f) ||
+    if (!common::cmpf(prev_open, smooth_openness_, 0.0003f) ||
         !common::cmpf(prev_int, smooth_interior_gain_, 0.0005f) ||
         !common::cmpf(prev_pan, smooth_pan_, 0.002f))
     {
         update_dsp_parameters();
         apply_category_volumes();
     }
+
+    publish_shared_acoustics(true);
 }
 
-namespace
+void fmod_manager::publish_shared_acoustics(const bool connected)
 {
-    std::wstring read_registry_wstring(HKEY root, const wchar_t* subkey, const wchar_t* value_name)
-    {
-        HKEY hkey = nullptr;
-        if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hkey) != ERROR_SUCCESS)
-        {
-            return L"";
-        }
-        DWORD type = 0;
-        DWORD size = 0;
-        std::wstring result;
-        if (RegQueryValueExW(hkey, value_name, nullptr, &type, nullptr, &size) == ERROR_SUCCESS &&
-            (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0)
-        {
-            std::wstring raw(size / sizeof(wchar_t), L'\0');
-            if (RegQueryValueExW(hkey, value_name, nullptr, &type,
-                                 reinterpret_cast<LPBYTE>(raw.data()), &size) == ERROR_SUCCESS)
-            {
-                while (!raw.empty() && raw.back() == L'\0') raw.pop_back();
-                if (type == REG_EXPAND_SZ)
-                {
-                    wchar_t expanded[1024] = {0};
-                    const DWORD n = ExpandEnvironmentStringsW(raw.c_str(), expanded, 1024);
-                    if (n > 0 && n <= 1024)
-                    {
-                        result = expanded;
-                    }
-                    else
-                    {
-                        result = raw;
-                    }
-                }
-                else
-                {
-                    result = raw;
-                }
-            }
-        }
-        RegCloseKey(hkey);
-        return result;
-    }
-
-    std::wstring get_env_wstring(const wchar_t* name)
-    {
-        wchar_t buf[1024] = {0};
-        const DWORD n = GetEnvironmentVariableW(name, buf, 1024);
-        if (n > 0 && n < 1024)
-        {
-            return std::wstring(buf, n);
-        }
-        return L"";
-    }
-}
-
-void fmod_manager::auto_detect_window_keys_from_scs()
-{
-    // Read-only scan of the user's most recently modified ETS2/ATS controls.sii across
-    // Documents (KnownFolder + Registry Shell Folders + OneDrive), profiles/, steam_profiles/,
-    // and Steam Cloud <Steam>/userdata/<uid>/<appid>/remote/profiles/ (100% MP-safe).
-    const bool is_ats = (common::to_lower(game_id_) == "ats");
-    const std::wstring game_folder = is_ats ? L"American Truck Simulator" : L"Euro Truck Simulator 2";
-    const std::wstring app_id = is_ats ? L"270880" : L"227300";
-
-    std::vector<fs::path> doc_bases;
-
-    // 1. Win32 SHGetKnownFolderPath(FOLDERID_Documents)
-    PWSTR known_docs = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &known_docs)) && known_docs != nullptr)
-    {
-        doc_bases.emplace_back(fs::path(known_docs));
-        CoTaskMemFree(known_docs);
-    }
-
-    // 2. Windows Registry User Shell Folders & Shell Folders -> Personal
-    for (const wchar_t* reg_sub : {
-             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
-             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"})
-    {
-        const std::wstring personal = read_registry_wstring(HKEY_CURRENT_USER, reg_sub, L"Personal");
-        if (!personal.empty()) doc_bases.emplace_back(fs::path(personal));
-    }
-
-    // 3. Standard & OneDrive paths (wide strings so non-ASCII usernames & localized folders work)
-    const std::wstring userprofile = get_env_wstring(L"USERPROFILE");
-    if (!userprofile.empty())
-    {
-        doc_bases.emplace_back(fs::path(userprofile) / L"Documents");
-        doc_bases.emplace_back(fs::path(userprofile) / L"OneDrive" / L"Documents");
-    }
-    for (const wchar_t* od_env : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"})
-    {
-        const std::wstring od = get_env_wstring(od_env);
-        if (!od.empty())
-        {
-            doc_bases.emplace_back(fs::path(od) / L"Documents");
-            doc_bases.emplace_back(fs::path(od) / L"\u0414\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u044b");
-        }
-    }
-
-    // Collect profile roots: Documents/<Game>/(profiles|steam_profiles) + Steam Cloud userdata
-    std::vector<std::pair<fs::path, std::string>> profile_roots;
-    std::error_code ec;
-
-    for (const auto& base : doc_bases)
-    {
-        const fs::path game_root = base / game_folder;
-        if (!fs::exists(game_root, ec)) continue;
-        profile_roots.emplace_back(game_root / L"steam_profiles", "steam_profiles");
-        profile_roots.emplace_back(game_root / L"profiles", "profiles");
-    }
-
-    // 4. Steam Cloud profiles: <Steam>/userdata/<uid>/<appid>/remote/profiles
-    std::vector<fs::path> steam_roots;
-    const std::wstring reg_steam_cu = read_registry_wstring(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath");
-    if (!reg_steam_cu.empty()) steam_roots.emplace_back(reg_steam_cu);
-    const std::wstring reg_steam_lm32 =
-        read_registry_wstring(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath");
-    if (!reg_steam_lm32.empty()) steam_roots.emplace_back(reg_steam_lm32);
-    const std::wstring reg_steam_lm64 =
-        read_registry_wstring(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath");
-    if (!reg_steam_lm64.empty()) steam_roots.emplace_back(reg_steam_lm64);
-    for (const wchar_t* fallback_steam : {
-             L"C:\\Program Files (x86)\\Steam",
-             L"C:\\Program Files\\Steam",
-             L"D:\\Steam",
-             L"E:\\Steam"})
-    {
-        steam_roots.emplace_back(fallback_steam);
-    }
-
-    for (const auto& sroot : steam_roots)
-    {
-        const fs::path userdata = sroot / L"userdata";
-        if (!fs::exists(userdata, ec)) continue;
-        for (const auto& uid_entry : fs::directory_iterator(userdata, ec))
-        {
-            if (!uid_entry.is_directory(ec)) continue;
-            const fs::path cloud_prof = uid_entry.path() / app_id / L"remote" / L"profiles";
-            if (fs::exists(cloud_prof, ec))
-            {
-                profile_roots.emplace_back(cloud_prof, "Steam Cloud");
-            }
-        }
-    }
-
-    struct ctrl_candidate_t
-    {
-        fs::file_time_type mtime;
-        fs::path path;
-        std::string source_label;
-    };
-    std::vector<ctrl_candidate_t> ctrl_files;
-    std::unordered_set<std::string> seen_paths;
-
-    for (const auto& [pdir, label] : profile_roots)
-    {
-        if (!fs::exists(pdir, ec)) continue;
-        for (const auto& entry : fs::directory_iterator(pdir, ec))
-        {
-            if (!entry.is_directory(ec)) continue;
-            const fs::path ctrl = entry.path() / L"controls.sii";
-            if (!fs::exists(ctrl, ec)) continue;
-            const std::string norm_key = common::to_lower(ctrl.u8string());
-            if (!seen_paths.insert(norm_key).second) continue;
-            const auto mt = fs::last_write_time(ctrl, ec);
-            if (!ec)
-            {
-                ctrl_files.push_back({mt, ctrl, label});
-            }
-        }
-    }
-
-    if (ctrl_files.empty()) return;
-    std::sort(ctrl_files.begin(), ctrl_files.end(),
-              [](const auto& a, const auto& b) { return a.mtime > b.mtime; });
-
-    static const std::unordered_map<std::string, std::string> scs_to_vk = {
-        {"key0", "0"}, {"key1", "1"}, {"key2", "2"}, {"key3", "3"}, {"key4", "4"},
-        {"key5", "5"}, {"key6", "6"}, {"key7", "7"}, {"key8", "8"}, {"key9", "9"},
-        {"lbracket", "["}, {"rbracket", "]"}, {"semicolon", ";"}, {"apostrophe", "'"},
-        {"comma", ","}, {"period", "."}, {"slash", "/"}, {"backslash", "\\"},
-        {"minus", "-"}, {"equal", "="}, {"grave", "`"}, {"space", "SPACE"},
-        {"tab", "TAB"}, {"enter", "ENTER"}, {"return", "ENTER"}, {"backspace", "BACKSPACE"},
-        {"esc", "ESC"}, {"pgup", "PAGEUP"}, {"pgdn", "PAGEDOWN"}, {"home", "HOME"},
-        {"end", "END"}, {"ins", "INSERT"}, {"del", "DELETE"}, {"uarrow", "UP"},
-        {"darrow", "DOWN"}, {"larrow", "LEFT"}, {"rarrow", "RIGHT"},
-        {"num0", "NUMPAD0"}, {"num1", "NUMPAD1"}, {"num2", "NUMPAD2"}, {"num3", "NUMPAD3"},
-        {"num4", "NUMPAD4"}, {"num5", "NUMPAD5"}, {"num6", "NUMPAD6"}, {"num7", "NUMPAD7"},
-        {"num8", "NUMPAD8"}, {"num9", "NUMPAD9"}, {"numplus", "ADD"}, {"numminus", "SUBTRACT"},
-        {"nummultiply", "MULTIPLY"}, {"numstar", "MULTIPLY"}, {"numdivide", "DIVIDE"},
-        {"numslash", "DIVIDE"}, {"numperiod", "DECIMAL"}, {"numdel", "DECIMAL"}, {"numenter", "ENTER"}
-    };
-
-    static const std::unordered_set<std::string> scs_modifiers = {
-        "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "shift", "ctrl", "alt"
-    };
-
-    auto parse_mix_key = [&](const std::string& line, const std::vector<const char*>& mix_names) -> std::string {
-        bool matched_name = false;
-        for (const char* mix_name : mix_names)
-        {
-            const std::string needle = std::string("mix ") + mix_name + " ";
-            if (line.find(needle) != std::string::npos)
-            {
-                matched_name = true;
-                break;
-            }
-        }
-        if (!matched_name) return "";
-
-        const auto bt_open = line.find('`');
-        const auto bt_close = (bt_open != std::string::npos) ? line.find('`', bt_open + 1) : std::string::npos;
-        const std::string expr = (bt_open != std::string::npos && bt_close != std::string::npos)
-                                     ? line.substr(bt_open + 1, bt_close - bt_open - 1)
-                                     : line;
-
-        std::string first_any;
-        size_t pos = 0;
-        while ((pos = expr.find("keyboard.", pos)) != std::string::npos)
-        {
-            const size_t start = pos + 9;
-            size_t end = start;
-            while (end < expr.size() && (std::isalnum(static_cast<unsigned char>(expr[end])) || expr[end] == '_'))
-            {
-                ++end;
-            }
-            pos = end;
-            if (end <= start) continue;
-            const std::string raw = common::to_lower(expr.substr(start, end - start));
-            const auto it = scs_to_vk.find(raw);
-            const std::string mapped = (it != scs_to_vk.end()) ? it->second : common::to_upper(raw);
-            if (first_any.empty()) first_any = mapped;
-            if (scs_modifiers.find(raw) == scs_modifiers.end())
-            {
-                return mapped;
-            }
-        }
-        return first_any;
-    };
-
-    static const std::vector<std::pair<std::string, std::vector<const char*>>> cam_mix_defs = {
-        {"1", {"cam1", "camera_1"}},
-        {"2", {"cam2", "camera_2"}},
-        {"3", {"cam3", "camera_3"}},
-        {"4", {"cam4", "camera_4"}},
-        {"5", {"cam5", "camera_5"}},
-        {"6", {"cam6", "camera_6"}},
-        {"7", {"cam7", "camera_7"}},
-        {"8", {"cam8", "camera_8"}},
-        {"0", {"cam0", "camera_0"}},
-        {"cycle", {"camcycle", "camera_cycle", "cam_cycle", "cam9"}}
-    };
-
-    for (const auto& cand : ctrl_files)
-    {
-        std::ifstream in(cand.path);
-        if (!in.is_open()) continue;
-        bool any_from_file = false;
-        std::string line;
-        while (std::getline(in, line))
-        {
-            if (line.find("mix ") == std::string::npos) continue;
-
-            if (auto_win_left_open_.empty())
-            {
-                auto k = parse_mix_key(line, {"window_l_op", "win_open_l", "wnd_open_l"});
-                if (!k.empty()) { auto_win_left_open_ = k; any_from_file = true; }
-            }
-            if (auto_win_left_close_.empty())
-            {
-                auto k = parse_mix_key(line, {"window_l_cl", "win_close_l", "wnd_close_l"});
-                if (!k.empty()) { auto_win_left_close_ = k; any_from_file = true; }
-            }
-            if (auto_win_right_open_.empty())
-            {
-                auto k = parse_mix_key(line, {"window_r_op", "win_open_r", "wnd_open_r"});
-                if (!k.empty()) { auto_win_right_open_ = k; any_from_file = true; }
-            }
-            if (auto_win_right_close_.empty())
-            {
-                auto k = parse_mix_key(line, {"window_r_cl", "win_close_r", "wnd_close_r"});
-                if (!k.empty()) { auto_win_right_close_ = k; any_from_file = true; }
-            }
-
-            for (const auto& [slot, names] : cam_mix_defs)
-            {
-                if (auto_camera_keys_.find(slot) != auto_camera_keys_.end()) continue;
-                auto k = parse_mix_key(line, names);
-                if (!k.empty())
-                {
-                    auto_camera_keys_[slot] = k;
-                    any_from_file = true;
-                }
-            }
-        }
-
-        if (any_from_file && controls_source_.empty())
-        {
-            controls_source_ = cand.source_label;
-        }
-        if ((!auto_win_left_open_.empty() && !auto_win_left_close_.empty()) && !auto_camera_keys_.empty())
-        {
-            std::string msg = "[TS-Sound-Studio] Auto-detected controls.sii (" + cand.source_label +
-                              "): win_open='" + auto_win_left_open_ + "', win_close='" + auto_win_left_close_ +
-                              "', cameras=" + std::to_string(auto_camera_keys_.size());
-            scs_log_(SCS_LOG_TYPE_message, msg.c_str());
-            break;
-        }
-    }
-}
-
-std::string fmod_manager::get_effective_window_key(const int which) const
-{
-    auto clean_or = [](const std::string& primary, const std::string& fallback) -> std::string {
-        const std::string p = common::trim(primary);
-        if (!p.empty() && p != "??" && common::parse_virtual_key(p) != 0)
-        {
-            return p;
-        }
-        return fallback;
-    };
-    if (config == nullptr) return "";
-    switch (which)
-    {
-        case 0: return clean_or(config->dsp.window_left_open_key, auto_win_left_open_);
-        case 1: return clean_or(config->dsp.window_left_close_key, auto_win_left_close_);
-        case 2: return clean_or(config->dsp.window_right_open_key, auto_win_right_open_);
-        case 3: return clean_or(config->dsp.window_right_close_key, auto_win_right_close_);
-        default: return "";
-    }
-}
-
-std::string fmod_manager::get_effective_camera_key(const int slot) const
-{
-    const std::string key = (slot == 9) ? std::string("cycle") : std::to_string(slot);
-    if (config != nullptr)
-    {
-        const auto it = config->dsp.camera_keys.find(key);
-        if (it != config->dsp.camera_keys.end())
-        {
-            const std::string p = common::trim(it->second);
-            if (!p.empty() && p != "??" && common::parse_virtual_key(p) != 0)
-            {
-                return p;
-            }
-        }
-    }
-    const auto ait = auto_camera_keys_.find(key);
-    if (ait != auto_camera_keys_.end())
-    {
-        return ait->second;
-    }
-    return "";
-}
-
-void fmod_manager::refresh_input_bindings_snapshot()
-{
-    input_bindings_snapshot_t snap{};
-    if (config != nullptr)
-    {
-        snap.mute_vk = common::parse_virtual_key(config->mute_hotkey);
-        snap.dim_vk = common::parse_virtual_key(config->dim_hotkey);
-        snap.dsp_enabled = config->dsp.enabled;
-        snap.camera_tracking = config->dsp.camera_tracking;
-        snap.win_toggle_vk = common::parse_virtual_key(config->dsp.window_toggle_key);
-        snap.win_l_open_vk = common::parse_virtual_key(get_effective_window_key(0));
-        snap.win_l_close_vk = common::parse_virtual_key(get_effective_window_key(1));
-        snap.win_r_open_vk = common::parse_virtual_key(get_effective_window_key(2));
-        snap.win_r_close_vk = common::parse_virtual_key(get_effective_window_key(3));
-        for (int i = 0; i < 10; ++i)
-        {
-            snap.cam_vks[i] = common::parse_virtual_key(get_effective_camera_key(i));
-        }
-    }
-    std::lock_guard<std::mutex> lk(bindings_mutex_);
-    bindings_snapshot_ = snap;
-}
-
-input_bindings_snapshot_t fmod_manager::get_input_bindings_snapshot() const
-{
-    std::lock_guard<std::mutex> lk(bindings_mutex_);
-    return bindings_snapshot_;
-}
-
-void fmod_manager::mark_direct_input_activity()
-{
-    last_direct_input_time_ = std::chrono::steady_clock::now();
-    has_direct_input_ = true;
-}
-
-void fmod_manager::check_live_input_file()
-{
-    if (plugin_files_dir_.empty() || config == nullptr) return;
-    if (!config->dsp.enabled && !config->dsp.camera_tracking) return;
-
-    const auto now = std::chrono::steady_clock::now();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_live_input_check_).count() < 50)
-    {
-        return;
-    }
-    last_live_input_check_ = now;
-
-    // If the plugin's own 60 Hz WinAPI thread processed a key within the last 250ms, prefer direct input
-    if (has_direct_input_ &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_direct_input_time_).count() < 250)
-    {
-        return;
-    }
-
-    std::error_code ec;
-    const fs::path live_path = plugin_files_dir_ / "live_input.json";
-    if (!fs::exists(live_path, ec)) return;
-
-    std::ifstream in(live_path);
-    if (!in.is_open()) return;
-
-    try
-    {
-        nlohmann::json j;
-        in >> j;
-        if (!j.is_object()) return;
-
-        const int64_t seq = j.value("seq", static_cast<int64_t>(-1));
-        if (seq <= last_live_input_seq_) return;
-
-        const double ts = j.value("timestamp", 0.0);
-        const double now_epoch = std::chrono::duration<double>(
-                                     std::chrono::system_clock::now().time_since_epoch())
-                                     .count();
-        if (ts > 0.0 && std::fabs(now_epoch - ts) > 3.0)
-        {
-            last_live_input_seq_ = seq;
-            return;
-        }
-
-        last_live_input_seq_ = seq;
-        if (j.contains("wnd_left") && j.contains("wnd_right"))
-        {
-            set_window_positions(j["wnd_left"].get<float>(), j["wnd_right"].get<float>());
-        }
-        if (config->dsp.camera_tracking && j.contains("camera_mode"))
-        {
-            set_camera_mode(j["camera_mode"].get<int>());
-        }
-    }
-    catch (...)
-    {
-    }
+    shared_acoustics_t data{};
+    data.connected = connected ? 1u : 0u;
+    data.window_left = wnd_left_;
+    data.window_right = wnd_right_;
+    data.window_pos = current_window_open_;
+    data.effective_open = effective_open_;
+    data.smooth_openness = smooth_openness_;
+    data.cutoff_hz = current_cutoff_hz_;
+    data.head_offset_x = head_offset_x_;
+    data.is_outside = is_outside() ? 1u : 0u;
+    data.head_outside = head_outside_cabin_ ? 1u : 0u;
+    data.lpf_bypassed = lpf_bypassed_ ? 1u : 0u;
+    data.mem_source_ok = mem_source_ok_ ? 1u : 0u;
+    shared_acoustics_.write(data);
 }
 
 bool fmod_manager::init()
@@ -1203,6 +731,8 @@ bool fmod_manager::init()
         scs_log_(SCS_LOG_TYPE_error, "[TS-Sound-Studio] CoInitializeEx failed");
         return false;
     }
+
+    shared_acoustics_.open();
 
     plugin_files_dir_ = fs::current_path() / "plugins" / "ts-fmod-plugin";
     std::error_code ec;
@@ -1231,8 +761,6 @@ bool fmod_manager::init()
 
     config = std::make_unique<::config>(scs_log_, plugin_files_dir_);
     config->load_config();
-    auto_detect_window_keys_from_scs();
-    refresh_input_bindings_snapshot();
     runtime_muted_ = config->plugin_muted;
     runtime_dimmed_ = config->plugin_dimmed;
 
@@ -1264,7 +792,7 @@ bool fmod_manager::init()
     capture_file_mtimes();
     last_reload_check_ = std::chrono::steady_clock::now();
     last_status_write_ = last_reload_check_;
-    last_live_input_check_ = last_reload_check_;
+    publish_shared_acoustics(true);
     write_runtime_status(true);
 
     return true;
@@ -1720,75 +1248,10 @@ void fmod_manager::apply_category_volumes()
     const float strength = std::clamp(config->dsp.muffle_strength, 0.0f, 1.0f);
     const float closed_gain = 1.0f - (1.0f - v.environment) * (config->dsp.enabled ? strength : 1.0f);
 
-    // Per-camera acoustic perspective multipliers (100% pure SCS SDK, MP-safe)
-    float cam_ext_mult = 1.0f;
-    float cam_eng_mult = 1.0f;
-    float cam_exh_mult = 1.0f;
-    float cam_trb_mult = 1.0f;
-    float cam_fx_mult = 1.0f;
-
-    if (acoustics_active && camera_outside_)
-    {
-        switch (camera_mode_)
-        {
-            case 2: // Chase (Rear — closer to exhaust stack/pipe)
-                cam_ext_mult = 1.00f;
-                cam_eng_mult = 0.90f;
-                cam_exh_mult = 1.24f;
-                cam_trb_mult = 0.94f;
-                cam_fx_mult = 1.00f;
-                break;
-            case 3: // Top-Down (Elevated / distant)
-                cam_ext_mult = 0.78f;
-                cam_eng_mult = 0.92f;
-                cam_exh_mult = 0.96f;
-                cam_trb_mult = 0.85f;
-                cam_fx_mult = 0.85f;
-                break;
-            case 4: // Roof (Above cab, clear turbo intake & stack)
-                cam_ext_mult = 0.95f;
-                cam_eng_mult = 0.96f;
-                cam_exh_mult = 1.06f;
-                cam_trb_mult = 1.10f;
-                cam_fx_mult = 1.00f;
-                break;
-            case 5: // Lean-Out Left Window (Right outside driver door)
-                cam_ext_mult = 1.08f;
-                cam_eng_mult = 1.04f;
-                cam_exh_mult = 1.15f;
-                cam_trb_mult = 1.06f;
-                cam_fx_mult = 1.05f;
-                break;
-            case 6: // Front Bumper (Directly in front of grille & turbocharger, far from tailpipe)
-                cam_ext_mult = 1.05f;
-                cam_eng_mult = 1.22f;
-                cam_exh_mult = 0.72f;
-                cam_trb_mult = 1.26f;
-                cam_fx_mult = 0.95f;
-                break;
-            case 7: // Side / Wheel (Beside engine block, wheels & chassis exhaust)
-                cam_ext_mult = 1.10f;
-                cam_eng_mult = 1.12f;
-                cam_exh_mult = 1.14f;
-                cam_trb_mult = 1.08f;
-                cam_fx_mult = 1.12f;
-                break;
-            case 8: // Cinematic
-            case 0: // Free camera
-            default:
-                cam_ext_mult = 0.88f;
-                cam_eng_mult = 0.95f;
-                cam_exh_mult = 1.06f;
-                cam_trb_mult = 0.92f;
-                cam_fx_mult = 0.90f;
-                break;
-        }
-    }
-
-    const float eng_vol = v.engine * cam_eng_mult;
-    const float exh_vol = v.exhaust * cam_exh_mult;
-    const float trb_vol = v.turbo * cam_trb_mult;
-    const float fx_vol = v.brakes * cam_fx_mult;
+    const float eng_vol = v.engine;
+    const float exh_vol = v.exhaust;
+    const float trb_vol = v.turbo;
+    const float fx_vol = v.brakes;
 
     // Apply volumes to dedicated Studio buses; only scale event instances when no dedicated bus exists
     const bool has_eng_bus = (set_bus_volume("outside/exterior/truck_engine", eng_vol) == FMOD_OK);
@@ -1803,7 +1266,7 @@ void fmod_manager::apply_category_volumes()
     const bool has_ui_bus = (set_bus_volume("game/ui", v.warnings) == FMOD_OK);
 
     const float ext_gain = acoustics_active
-                               ? ((closed_gain + (1.0f - closed_gain) * openness) * cam_ext_mult)
+                               ? (closed_gain + (1.0f - closed_gain) * openness)
                                : 1.0f;
 
     // Apply exterior gain to outside/exterior (parent of truck_*) and keep bus:/outside at 1.0 to avoid double scaling
@@ -1953,79 +1416,95 @@ void fmod_manager::set_dimmed(const bool dimmed)
     }
 }
 
-void fmod_manager::set_camera_outside(const bool outside)
+void fmod_manager::apply_game_acoustics_state(const scs_sound_state_t& state, const bool mem_valid)
 {
-    set_camera_mode(outside ? 2 : 1);
+    mem_source_ok_ = mem_valid && state.valid;
+    if (!mem_source_ok_) return;
+
+    const float wl = std::clamp(state.window_left, 0.0f, 1.0f);
+    const float wr = std::clamp(state.window_right, 0.0f, 1.0f);
+    const float win_pos = std::max(wl, wr);
+    const bool ext_now = (!state.interior_camera) || (!state.is_camera_inside) || (state.cabin_out > 0.5f);
+
+    const bool changed =
+        !common::cmpf(wl, wnd_left_, 0.002f) ||
+        !common::cmpf(wr, wnd_right_, 0.002f) ||
+        (camera_outside_ != ext_now) ||
+        (interior_camera_ != state.interior_camera);
+
+    wnd_left_ = wl;
+    wnd_right_ = wr;
+    current_window_open_ = win_pos;
+    interior_camera_ = state.interior_camera;
+    camera_outside_ = ext_now;
+    camera_mode_ = ext_now ? 2 : 1;
+
+    if (changed)
+    {
+        update_3d_listener();
+        status_dirty_ = true;
+    }
 }
 
-void fmod_manager::set_camera_mode(const int mode)
+void fmod_manager::set_head_default_position(const float x, const float y, const float z)
 {
-    const int clamped = (mode >= 0 && mode <= 8) ? mode : 1;
-    const bool outside = (clamped != 1);
-    if (camera_mode_ == clamped && camera_outside_ == outside) return;
-
-    camera_mode_ = clamped;
-    camera_outside_ = outside;
-
-    static const char* kCamNames[9] = {
-        "Free (#0)",
-        "Cabin (#1)",
-        "Chase Rear (#2)",
-        "Top (#3)",
-        "Roof (#4)",
-        "Lean-Out Left (#5)",
-        "Bumper Front (#6)",
-        "Wheel Side (#7)",
-        "Cinematic (#8)"
-    };
-    std::string msg = std::string("[TS-Sound-Studio] Camera perspective: ") + kCamNames[clamped];
-    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
-
-    update_3d_listener();
-    update_dsp_parameters();
-    apply_category_volumes();
-    status_dirty_ = true;
+    head_default_x_ = x;
+    head_default_y_ = y;
+    head_default_z_ = z;
+    has_head_default_pos_ = true;
 }
 
-void fmod_manager::cycle_camera_mode()
+void fmod_manager::set_head_state(const float off_x,
+                                  const float off_y,
+                                  const float off_z,
+                                  const float yaw_rad,
+                                  const float pitch_rad)
 {
-    // Mirrors ETS2/ATS key '9' (Next Camera): cycles 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 1
-    const int next_mode = (camera_mode_ >= 1 && camera_mode_ < 8) ? (camera_mode_ + 1) : 1;
-    set_camera_mode(next_mode);
-}
+    head_offset_x_ = off_x;
+    head_offset_y_ = off_y;
+    head_offset_z_ = off_z;
 
-void fmod_manager::set_head_rotation(const float yaw_rad, const float pitch_rad)
-{
+    // Detect leaning head out of the cab window in Camera #1 (even if glass telemetry reads 0%):
+    // Standard truck cab half-width is ~1.10-1.22 m; normal seat/TrackIR lateral range is < 0.30 m.
+    const float cabin_x = has_head_default_pos_ ? (head_default_x_ + off_x) : off_x;
+    bool next_head_out = head_outside_cabin_;
+    if (!head_outside_cabin_)
+    {
+        if ((has_head_default_pos_ && std::fabs(cabin_x) > 1.08f) ||
+            std::fabs(off_x) > 0.42f ||
+            std::fabs(off_y) > 0.75f ||
+            std::fabs(off_z) > 1.25f)
+        {
+            next_head_out = true;
+        }
+    }
+    else
+    {
+        if ((!has_head_default_pos_ || std::fabs(cabin_x) < 1.02f) &&
+            std::fabs(off_x) < 0.36f &&
+            std::fabs(off_y) < 0.68f &&
+            std::fabs(off_z) < 1.15f)
+        {
+            next_head_out = false;
+        }
+    }
+
+    if (next_head_out != head_outside_cabin_)
+    {
+        head_outside_cabin_ = next_head_out;
+        scs_log_(SCS_LOG_TYPE_message,
+                 head_outside_cabin_
+                     ? "[TS-Sound-Studio] Head lean-out detected (outside cabin boundary) -> unmuffling"
+                     : "[TS-Sound-Studio] Head returned inside cabin");
+        status_dirty_ = true;
+    }
+
     if (!common::cmpf(head_yaw_rad_, yaw_rad, 0.005f) ||
         !common::cmpf(head_pitch_rad_, pitch_rad, 0.005f))
     {
         head_yaw_rad_ = yaw_rad;
         head_pitch_rad_ = pitch_rad;
         update_3d_listener();
-    }
-}
-
-void fmod_manager::toggle_windows_open()
-{
-    const bool currently_open = (current_window_open_ >= 0.5f);
-    const float next_val = currently_open ? 0.0f : 1.0f;
-    set_window_positions(next_val, next_val);
-    std::string msg = std::string("[TS-Sound-Studio] Quick Window Toggle: ") + (currently_open ? "CLOSED" : "OPEN");
-    scs_log_(SCS_LOG_TYPE_message, msg.c_str());
-}
-
-void fmod_manager::set_window_positions(const float left, const float right)
-{
-    wnd_left_ = std::clamp(left, 0.0f, 1.0f);
-    wnd_right_ = std::clamp(right, 0.0f, 1.0f);
-    const float open_factor = std::max(wnd_left_, wnd_right_);
-
-    // Intentionally keep master.bank wnd_left/wnd_right at 0.0 so parallel window return buses NEVER
-    // overlap on top of the direct exterior bus. Our single-path smooth_openness_ morph handles it cleanly.
-    if (!common::cmpf(open_factor, current_window_open_, 0.002f))
-    {
-        current_window_open_ = open_factor;
-        status_dirty_ = true;
     }
 }
 
@@ -2039,8 +1518,7 @@ void fmod_manager::on_truck_changed(const std::string& truck_id,
     current_truck_brand_id_ = brand_id;
     current_truck_brand_ = brand;
     current_truck_name_ = name;
-    camera_mode_ = 1;
-    camera_outside_ = false;
+    head_outside_cabin_ = false;
     status_dirty_ = true;
 
     if (!identity_changed) return;
@@ -2225,12 +1703,6 @@ void fmod_manager::check_hot_reload()
             runtime_dimmed_ = config->plugin_dimmed;
         }
 
-        if (auto_win_left_open_.empty() && auto_win_left_close_.empty())
-        {
-            auto_detect_window_keys_from_scs();
-        }
-        refresh_input_bindings_snapshot();
-
         apply_audio_device();
         apply_category_volumes();
         update_dsp_parameters();
@@ -2279,15 +1751,18 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["plugin_dimmed"] = runtime_dimmed_;
     j["paused"] = game_paused_;
     j["window_focused"] = window_focused_;
+    j["is_outside"] = is_outside();
     j["camera_outside"] = camera_outside_;
+    j["head_outside"] = head_outside_cabin_;
+    j["lpf_bypassed"] = lpf_bypassed_;
+    j["mem_source_ok"] = mem_source_ok_;
     j["camera_mode"] = camera_mode_;
     j["muffle_cutoff_hz"] = current_cutoff_hz_;
     j["wnd_left"] = wnd_left_;
     j["wnd_right"] = wnd_right_;
+    j["window_pos"] = current_window_open_;
+    j["effective_open"] = effective_open_;
     j["smooth_openness"] = smooth_openness_;
-    j["win_open_key"] = get_effective_window_key(0);
-    j["win_close_key"] = get_effective_window_key(1);
-    j["controls_source"] = controls_source_;
     j["current_driver_index"] = current_driver_index_;
 
     nlohmann::ordered_json dev_arr = nlohmann::ordered_json::array();
@@ -2333,7 +1808,6 @@ void fmod_manager::tick(const float dt, const bool engine_running)
     const bool engine_just_started = engine_running && !engine_running_active_;
     engine_running_active_ = engine_running;
     check_hot_reload();
-    check_live_input_file();
     update_master_gain(dt);
     update_acoustics(dt);
 

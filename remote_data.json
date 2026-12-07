@@ -201,5 +201,29 @@
     "requisites": [
       {"label": "USDT (TRC-20)", "value": "Not configured — edit via Admin Menu (Ctrl+Shift+A)"}
     ]
+  },
+  "default_tuning": {
+    "revision": 1,
+    "dim_percent": 60.0,
+    "volumes": {
+      "master": 0.75,
+      "engine": 0.65,
+      "exhaust": 0.65,
+      "turbo": 0.55,
+      "brakes": 0.75,
+      "interior": 0.80,
+      "warnings": 0.80,
+      "navigation": 0.80,
+      "environment": 0.45
+    },
+    "dsp": {
+      "enabled": false,
+      "camera_tracking": false,
+      "cabin_muffle_hz": 1200.0,
+      "open_window_hz": 18000.0,
+      "muffle_strength": 0.80,
+      "bass_gain_db": 0.0,
+      "low_crossover_hz": 180.0
+    }
   }
 }

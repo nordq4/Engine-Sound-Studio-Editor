@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import py_compile
 import tempfile
@@ -497,70 +498,89 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
             self.assertEqual(cam_keys["5"], "F5")
             self.assertEqual(cam_keys["cycle"], "9")
 
-    def test_global_key_listener_smooth_window_animation_and_camera_priority(self) -> None:
-        from manager.core.global_key_listener import (
-            VK_MENU,
-            AcousticsInputState,
-            KeyBindings,
-            parse_vk_code,
+    def test_shared_acoustics_struct_unpack_and_validation(self) -> None:
+        import struct
+        from manager.core.shared_acoustics import (
+            SHARED_ACOUSTICS_MAGIC,
+            SHARED_ACOUSTICS_VERSION,
+            _STRUCT_FMT,
+            unpack_shared_acoustics,
         )
 
-        dsp_cfg = {
-            "enabled": True,
-            "camera_tracking": True,
-            "window_left_open_key": "U",
-            "window_left_close_key": "J",
-            "window_toggle_key": "T",
-            "camera_keys": {"1": "1", "2": "2", "5": "F5", "cycle": "9"},
-        }
-        bindings = KeyBindings.from_dsp_config(dsp_cfg)
-        state = AcousticsInputState()
+        raw = struct.pack(
+            _STRUCT_FMT,
+            SHARED_ACOUSTICS_MAGIC,
+            SHARED_ACOUSTICS_VERSION,
+            42,      # seq
+            1,       # connected
+            0.65,    # wnd_left
+            0.0,     # wnd_right
+            0.65,    # window_pos
+            1.0,     # effective_open
+            0.995,   # smooth_openness
+            20000.0, # cutoff_hz
+            -0.58,   # head_offset_x
+            1,       # is_outside
+            1,       # head_outside
+            1,       # lpf_bypassed
+            1,       # mem_source_ok
+            0,       # reserved
+        )
+        self.assertEqual(len(raw), 64)
+        parsed = unpack_shared_acoustics(raw)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertTrue(parsed["connected"])
+        self.assertAlmostEqual(parsed["window_pos"], 0.65, places=3)
+        self.assertTrue(parsed["is_outside"])
+        self.assertTrue(parsed["head_outside"])
+        self.assertTrue(parsed["lpf_bypassed"])
+        self.assertAlmostEqual(parsed["muffle_cutoff_hz"], 20000.0, places=1)
 
-        vk_u = parse_vk_code("U")
-        vk_j = parse_vk_code("J")
-        vk_t = parse_vk_code("T")
-        vk_1 = parse_vk_code("1")
-        vk_f5 = parse_vk_code("F5")
+        # Invalid magic must return None
+        self.assertIsNone(unpack_shared_acoustics(b"\x00" * 64))
 
-        # 1. Hold Open (U) for 0.5s -> ~0.30 partial window open (smooth ~1.67s full travel)
-        pressed: set[int] = {vk_u}
-        for _ in range(10):
-            state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertAlmostEqual(state.window_open_amount, 0.30, places=2)
-        self.assertAlmostEqual(state.effective_openness, 0.30, places=2)
+    def test_remote_default_tuning_sync_and_admin_snapshot(self) -> None:
+        from manager.core.config_sync import (
+            DEFAULT_APP_SETTINGS,
+            DEFAULT_PLUGIN_CONFIG,
+            apply_remote_default_tuning_if_needed,
+            extract_tuning_snapshot,
+            get_effective_default_tuning,
+        )
 
-        # 2. Switch to exterior camera (#5 via custom F5 bind) -> exterior priority overrides muffling to 1.0!
-        pressed = {vk_f5}
-        state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertEqual(state.camera_mode, 5)
-        self.assertTrue(state.camera_outside)
-        self.assertAlmostEqual(state.effective_openness, 1.0, places=3)
+        # Author customizes tuning and publishes rev 2 to remote_data
+        author_cfg = copy.deepcopy(DEFAULT_PLUGIN_CONFIG)
+        author_cfg["dsp"]["enabled"] = True
+        author_cfg["dsp"]["cabin_muffle_hz"] = 1850.0
+        author_cfg["volumes"]["environment"] = 0.55
+        remote_data = {"default_tuning": extract_tuning_snapshot(author_cfg, revision=2)}
 
-        # 3. Alt+1 should NOT switch camera (Alt+Tab guard)
-        pressed = {VK_MENU, vk_1}
-        state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertEqual(state.camera_mode, 5)
+        eff = get_effective_default_tuning(remote_data)
+        self.assertEqual(eff["revision"], 2)
+        self.assertEqual(eff["dsp"]["cabin_muffle_hz"], 1850.0)
+        self.assertTrue(eff["dsp"]["enabled"])
 
-        # 4. Return to Cabin #1 -> exact remembered partial window state (0.30) is restored!
-        pressed = {vk_1}
-        state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertEqual(state.camera_mode, 1)
-        self.assertFalse(state.camera_outside)
-        self.assertAlmostEqual(state.effective_openness, 0.30, places=2)
+        # Brand new user receives author's rev 2 defaults automatically
+        user_cfg = copy.deepcopy(DEFAULT_PLUGIN_CONFIG)
+        user_settings = copy.deepcopy(DEFAULT_APP_SETTINGS)
+        changed = apply_remote_default_tuning_if_needed(user_cfg, user_settings, remote_data)
+        self.assertTrue(changed)
+        self.assertEqual(user_cfg["dsp"]["cabin_muffle_hz"], 1850.0)
+        self.assertEqual(user_settings["applied_default_tuning_rev"], 2)
 
-        # 5. Hold Close (J) for 1.0s -> smoothly closes back to 0.0
-        pressed = {vk_j}
-        for _ in range(20):
-            state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertAlmostEqual(state.window_open_amount, 0.0, places=3)
+        # If user customizes tuning manually, rev 3 must NOT overwrite them unless force=True (Reset)
+        user_cfg["dsp"]["cabin_muffle_hz"] = 900.0
+        user_settings["user_customized_tuning"] = True
+        remote_data["default_tuning"]["revision"] = 3
+        remote_data["default_tuning"]["dsp"]["cabin_muffle_hz"] = 2200.0
+        self.assertFalse(apply_remote_default_tuning_if_needed(user_cfg, user_settings, remote_data))
+        self.assertEqual(user_cfg["dsp"]["cabin_muffle_hz"], 900.0)
 
-        # 6. Single-key Toggle (T) smoothly glides from 0.0 -> 1.0
-        pressed = {vk_t}
-        state.step(0.05, bindings, lambda vk: vk in pressed)
-        pressed = set()
-        for _ in range(30):
-            state.step(0.05, bindings, lambda vk: vk in pressed)
-        self.assertAlmostEqual(state.window_open_amount, 1.0, places=3)
+        # Clicking Reset (force=True) pulls author's rev 3 defaults cleanly
+        self.assertTrue(apply_remote_default_tuning_if_needed(user_cfg, user_settings, remote_data, force=True))
+        self.assertEqual(user_cfg["dsp"]["cabin_muffle_hz"], 2200.0)
+        self.assertFalse(user_settings["user_customized_tuning"])
 
 
 if __name__ == "__main__":

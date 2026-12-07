@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any, Callable
 
 import customtkinter as ctk
 
+from manager.core.config_sync import extract_tuning_snapshot, get_effective_default_tuning
 from manager.core.guid_parser import BankGuidInfo
 from manager.core.steam_finder import WorkshopMod
 from manager.ui import palette as P
@@ -234,14 +236,16 @@ class AdminMenuModal(ctk.CTkToplevel):
         remote_data: dict[str, Any],
         t: Callable[..., str],
         on_save: Callable[[dict[str, Any]], None],
+        current_plugin_config: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(master)
         self._data = copy.deepcopy(remote_data)
+        self._current_plugin_config = copy.deepcopy(current_plugin_config) if current_plugin_config else None
         self._on_save = on_save
         self._t = t
 
         self.title(t("admin_title"))
-        self.geometry("860x640")
+        self.geometry("880x650")
         self.configure(fg_color=P.BG_MAIN)
         self.transient(master)
         self.grab_set()
@@ -250,10 +254,12 @@ class AdminMenuModal(ctk.CTkToplevel):
         tabs = ctk.CTkTabview(self, fg_color=P.BG_CARD, segmented_button_selected_color=P.ACCENT)
         tabs.pack(fill="both", expand=True, padx=16, pady=(12, 8))
 
-        self._tab_cat = tabs.add("Каталог модов (Вкладка 3)")
-        self._tab_launcher = tabs.add("Лаунчер и ссылки (Вкладка 5)")
-        self._tab_donate = tabs.add("Поддержка / Донат (Вкладка 7)")
+        self._tab_tuning = tabs.add("Тюнинг по умолчанию")
+        self._tab_cat = tabs.add("Каталог модов")
+        self._tab_launcher = tabs.add("Лаунчер и ссылки")
+        self._tab_donate = tabs.add("Поддержка / Донат")
 
+        self._build_tuning_defaults_editor()
         self._build_catalog_editor()
         self._build_launcher_editor()
         self._build_donate_editor()
@@ -427,6 +433,54 @@ class AdminMenuModal(ctk.CTkToplevel):
             ctk.CTkLabel(scroll, text=lbl, anchor="w").pack(anchor="w", padx=10, pady=(6, 2))
             w.pack(fill="x", padx=10, pady=(0, 4))
 
+    # ---- Subtab 0: Global Default Tuning for All Users ----
+    def _build_tuning_defaults_editor(self) -> None:
+        container = ctk.CTkFrame(self._tab_tuning, fg_color=P.BG_MAIN)
+        container.pack(fill="both", expand=True, padx=8, pady=8)
+
+        ctk.CTkLabel(
+            container,
+            text=(
+                "Настройки тюнинга по умолчанию для ВСЕХ пользователей (хранятся в remote_data.json → default_tuning).\n"
+                "Новые пользователи и нажатие «Сбросить по умолчанию» применят эти значения автоматически "
+                "(увеличьте revision, чтобы обновить значения у пользователей, которые не меняли ползунки вручную)."
+            ),
+            text_color=P.TEXT_MUTED,
+            justify="left",
+            wraplength=780,
+            anchor="w",
+        ).pack(fill="x", padx=10, pady=(8, 8))
+
+        btn_row = ctk.CTkFrame(container, fg_color="transparent")
+        btn_row.pack(fill="x", padx=10, pady=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="⬇ Взять из текущего тюнинга (+1 revision)",
+            width=290,
+            command=self._import_current_tuning,
+            state="normal" if self._current_plugin_config else "disabled",
+        ).pack(side="left")
+
+        self._tuning_json_box = ctk.CTkTextbox(container, font=ctk.CTkFont(family="Consolas", size=12))
+        self._tuning_json_box.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        eff = get_effective_default_tuning(self._data)
+        self._tuning_json_box.insert("1.0", json.dumps(eff, indent=2, ensure_ascii=False))
+
+    def _import_current_tuning(self) -> None:
+        if not self._current_plugin_config:
+            return
+        try:
+            existing = json.loads(self._tuning_json_box.get("1.0", "end"))
+            next_rev = int(existing.get("revision", 1) or 1) + 1
+        except Exception:
+            next_rev = int(self._data.get("default_tuning", {}).get("revision", 1) or 1) + 1
+        snap = extract_tuning_snapshot(self._current_plugin_config, revision=next_rev)
+        self._tuning_json_box.delete("1.0", "end")
+        self._tuning_json_box.insert("1.0", json.dumps(snap, indent=2, ensure_ascii=False))
+        self._status_lbl.configure(text=f"Загружены текущие настройки тюнинга (revision {next_rev})", text_color=P.ACCENT_BRIGHT)
+
     @staticmethod
     def _parse_pipe_lines(raw: str, key2: str) -> list[dict[str, str]]:
         out = []
@@ -439,6 +493,14 @@ class AdminMenuModal(ctk.CTkToplevel):
         return out
 
     def _save_all(self) -> None:
+        try:
+            parsed_tuning = json.loads(self._tuning_json_box.get("1.0", "end"))
+            if isinstance(parsed_tuning, dict):
+                self._data["default_tuning"] = parsed_tuning
+        except json.JSONDecodeError as exc:
+            self._status_lbl.configure(text=f"Ошибка JSON в «Тюнинг по умолчанию»: {exc}", text_color=P.STATUS_ORANGE)
+            return
+
         self._data["launcher"] = {
             "title": self._l_title.get().strip(),
             "subtitle": self._l_sub.get().strip(),
@@ -455,5 +517,5 @@ class AdminMenuModal(ctk.CTkToplevel):
             "requisites": self._parse_pipe_lines(self._d_reqs.get("1.0", "end"), "value"),
         }
         self._on_save(self._data)
-        self._status_lbl.configure(text="remote_data.json успешно сохранён!")
+        self._status_lbl.configure(text="remote_data.json успешно сохранён!", text_color=P.STATUS_GREEN)
         self.after(700, self.destroy)

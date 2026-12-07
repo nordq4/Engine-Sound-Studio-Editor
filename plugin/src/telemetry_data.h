@@ -49,6 +49,8 @@ struct telemetry_data_t
     // Navigation & Head
     float navigation_speed_limit = 0.0f;
     scs_value_fplacement_t head_offset{};
+    scs_value_fvector_t head_position{};
+    bool has_head_position = false;
 
     // Truck Identity (populated via SCS_TELEMETRY_EVENT_configuration)
     std::string truck_id;

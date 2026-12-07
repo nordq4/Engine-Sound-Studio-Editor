@@ -48,7 +48,7 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
     "dsp": {
         "enabled": False,
         "camera_tracking": False,
-        "cabin_muffle_hz": 750.0,
+        "cabin_muffle_hz": 1200.0,
         "open_window_hz": 18000.0,
         "muffle_strength": 0.80,
         "bass_gain_db": 0.0,
@@ -72,6 +72,8 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "language": "ru",
     "active_game": "ETS2",
     "pro_mode": False,
+    "applied_default_tuning_rev": 0,
+    "user_customized_tuning": False,
     "game_paths": {
         "ETS2": "",
         "ATS": "",
@@ -98,6 +100,68 @@ def _deep_merge(defaults: dict[str, Any], incoming: dict[str, Any]) -> dict[str,
         else:
             out[k] = v
     return out
+
+
+def get_effective_default_tuning(remote_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return effective default sound tuning (volumes, dsp, dim_percent, revision), overridden by remote_data.json."""
+    base = {
+        "revision": 1,
+        "dim_percent": copy.deepcopy(DEFAULT_PLUGIN_CONFIG["dim_percent"]),
+        "volumes": copy.deepcopy(DEFAULT_PLUGIN_CONFIG["volumes"]),
+        "dsp": copy.deepcopy(DEFAULT_PLUGIN_CONFIG["dsp"]),
+    }
+    if isinstance(remote_data, dict):
+        rt_tuning = remote_data.get("default_tuning")
+        if isinstance(rt_tuning, dict):
+            base = _deep_merge(base, rt_tuning)
+    return base
+
+
+def extract_tuning_snapshot(plugin_config: dict[str, Any], revision: int = 1) -> dict[str, Any]:
+    """Extract a clean remote_data.json default_tuning payload from the current plugin_config."""
+    vols = plugin_config.get("volumes", {})
+    dsp = plugin_config.get("dsp", {})
+    return {
+        "revision": int(revision),
+        "dim_percent": float(plugin_config.get("dim_percent", 60.0)),
+        "volumes": {
+            k: round(float(vols.get(k, DEFAULT_PLUGIN_CONFIG["volumes"][k])), 2)
+            for k in DEFAULT_PLUGIN_CONFIG["volumes"]
+        },
+        "dsp": {
+            "enabled": bool(dsp.get("enabled", False)),
+            "camera_tracking": bool(dsp.get("camera_tracking", False)),
+            "cabin_muffle_hz": round(float(dsp.get("cabin_muffle_hz", 1200.0)), 0),
+            "open_window_hz": round(float(dsp.get("open_window_hz", 18000.0)), 0),
+            "muffle_strength": round(float(dsp.get("muffle_strength", 0.80)), 2),
+            "bass_gain_db": round(float(dsp.get("bass_gain_db", 0.0)) * 2.0) / 2.0,
+            "low_crossover_hz": round(float(dsp.get("low_crossover_hz", 180.0)), 0),
+        },
+    }
+
+
+def apply_remote_default_tuning_if_needed(
+    plugin_config: dict[str, Any],
+    settings_data: dict[str, Any],
+    remote_data: dict[str, Any] | None,
+    force: bool = False,
+) -> bool:
+    """Apply author-published default_tuning from remote_data.json for new/non-customized users (or on Reset)."""
+    eff = get_effective_default_tuning(remote_data)
+    remote_rev = int(eff.get("revision", 1) or 1)
+    applied_rev = int(settings_data.get("applied_default_tuning_rev", 0) or 0)
+    customized = bool(settings_data.get("user_customized_tuning", False))
+
+    if not force and (customized or remote_rev <= applied_rev):
+        return False
+
+    plugin_config["volumes"] = _deep_merge(DEFAULT_PLUGIN_CONFIG["volumes"], eff.get("volumes", {}))
+    plugin_config["dsp"] = _deep_merge(DEFAULT_PLUGIN_CONFIG["dsp"], eff.get("dsp", {}))
+    plugin_config["dim_percent"] = float(eff.get("dim_percent", DEFAULT_PLUGIN_CONFIG["dim_percent"]))
+    settings_data["applied_default_tuning_rev"] = remote_rev
+    if force:
+        settings_data["user_customized_tuning"] = False
+    return True
 
 
 def _file_sha256(path: Path) -> str:

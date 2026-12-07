@@ -14,7 +14,9 @@ from manager.core.audio_devices import AudioDevice, enumerate_output_devices
 from manager.core.bank_manager import import_sound_files, read_clipboard_file_paths
 from manager.core.config_sync import (
     AppSettingsStore,
+    apply_remote_default_tuning_if_needed,
     check_dll_status,
+    extract_tuning_snapshot,
     get_plugin_data_dir,
     install_or_update_plugin,
     load_plugin_config,
@@ -22,12 +24,11 @@ from manager.core.config_sync import (
     save_plugin_config,
     trigger_bank_reload,
 )
-from manager.core.game_sound_replacer import detect_controls_from_profiles
-from manager.core.global_key_listener import GlobalKeyListener
 from manager.core.i18n import I18nManager
 from manager.core.paths import get_assets_dir, has_admin_key
 from manager.core.process_monitor import GameProcessMonitor
 from manager.core.remote_data import RemoteDataService
+from manager.core.shared_acoustics import read_shared_acoustics
 from manager.core.tray_manager import SystemTrayManager, show_windows_toast
 from manager.ui import palette as P
 from manager.ui.modals import AdminMenuModal, GuidWizardModal
@@ -97,7 +98,10 @@ class TSSoundStudioApp(_BaseWindow):
             self.active_game = "ETS2"
 
         self.plugin_config: dict[str, Any] = load_plugin_config(self.get_active_plugin_data_dir())
-        self._auto_fill_window_keys_if_empty()
+        if apply_remote_default_tuning_if_needed(self.plugin_config, self.settings.data, self.remote_service.data):
+            self.settings.save()
+            save_plugin_config(self.get_active_plugin_data_dir(), self.plugin_config)
+
         self.runtime_status: dict[str, Any] = read_runtime_status(self.get_active_plugin_data_dir())
         self._running_game: str | None = None
         self._audio_devices: list[AudioDevice] = []
@@ -123,17 +127,13 @@ class TSSoundStudioApp(_BaseWindow):
             on_game_launched=lambda g: self.after(0, lambda: self._on_game_launched(g)),
             on_game_exited=lambda g: self.after(0, lambda: self._on_game_exited(g)),
             on_poll_tick=lambda g: self.after(0, lambda: self._on_monitor_tick(g)),
-            interval_sec=0.6,
+            interval_sec=0.25,
         )
         self.monitor.start()
 
-        self.key_listener = GlobalKeyListener()
-        self.key_listener.update_config(self.plugin_config.get("dsp", {}), self.get_active_plugin_data_dir())
-        self.key_listener.start()
-
         self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
 
-        # Async fetch remote catalog / partner links & optional update check
+        # Async fetch remote catalog / partner links / default tuning & optional update check
         threading.Thread(target=self._startup_background_tasks, daemon=True).start()
 
         if start_minimized:
@@ -147,10 +147,18 @@ class TSSoundStudioApp(_BaseWindow):
         return get_plugin_data_dir(gpath)
 
     def save_plugin_config_now(self) -> None:
-        plugin_dir = self.get_active_plugin_data_dir()
-        save_plugin_config(plugin_dir, self.plugin_config)
-        if hasattr(self, "key_listener"):
-            self.key_listener.update_config(self.plugin_config.get("dsp", {}), plugin_dir)
+        save_plugin_config(self.get_active_plugin_data_dir(), self.plugin_config)
+
+    def publish_current_tuning_as_global_defaults(self) -> int:
+        """Save current Tuning tab values as remote_data.json default_tuning for all users (Admin only)."""
+        cur_def = self.remote_service.data.get("default_tuning", {})
+        next_rev = int(cur_def.get("revision", 0) or 0) + 1
+        new_data = dict(self.remote_service.data)
+        new_data["default_tuning"] = extract_tuning_snapshot(self.plugin_config, revision=next_rev)
+        self.remote_service.save_remote_data(new_data)
+        self.settings.data["applied_default_tuning_rev"] = next_rev
+        self.settings.save()
+        return next_rev
 
     # ------------------------------------------------------------------ UI Build
     def _build_layout(self) -> None:
@@ -558,35 +566,9 @@ class TSSoundStudioApp(_BaseWindow):
         self.settings.save()
         self.reload_active_game_state()
 
-    def _auto_fill_window_keys_if_empty(self) -> None:
-        """Auto-read ETS2/ATS controls.sii window & camera keys so window muffling works out of the box."""
-        dsp = self.plugin_config.setdefault("dsp", {})
-        need_win = not (
-            dsp.get("window_left_open_key") or dsp.get("window_left_close_key") or dsp.get("window_toggle_key")
-        )
-        need_cam = not dsp.get("camera_keys")
-        if not need_win and not need_cam:
-            return
-        try:
-            win_keys, cam_keys, _src = detect_controls_from_profiles(self.active_game)
-            changed = False
-            if need_win and win_keys:
-                dsp.update(win_keys)
-                changed = True
-            if need_cam and cam_keys:
-                dsp["camera_keys"] = cam_keys
-                changed = True
-            if changed:
-                self.save_plugin_config_now()
-        except Exception as exc:
-            logger.debug("Auto-detect controls.sii skipped: %s", exc)
-
     def reload_active_game_state(self) -> None:
         plugin_dir = self.get_active_plugin_data_dir()
         self.plugin_config = load_plugin_config(plugin_dir)
-        self._auto_fill_window_keys_if_empty()
-        if hasattr(self, "key_listener"):
-            self.key_listener.update_config(self.plugin_config.get("dsp", {}), plugin_dir)
         self.runtime_status = read_runtime_status(plugin_dir)
         self.refresh_audio_devices()
         self.refresh_top_controls()
@@ -690,6 +672,9 @@ class TSSoundStudioApp(_BaseWindow):
         self._running_game = running_game
         if running_game == self.active_game:
             rt = read_runtime_status(self.get_active_plugin_data_dir())
+            shm = read_shared_acoustics()
+            if shm and shm.get("connected"):
+                rt = {**rt, **shm}
             if rt:
                 prev_devs = self.runtime_status.get("output_devices")
                 self.runtime_status = rt
@@ -705,8 +690,6 @@ class TSSoundStudioApp(_BaseWindow):
                     self.refresh_audio_devices()
                 if "tuning" in self._tabs:
                     self._tabs["tuning"].update_live_acoustics(rt)
-                if hasattr(self, "key_listener"):
-                    self.key_listener.sync_from_runtime(rt)
         self.refresh_sidebar_status()
 
     # ------------------------------------------------------------------ Admin Menu & Remote Refresh
@@ -715,9 +698,20 @@ class TSSoundStudioApp(_BaseWindow):
             self.remote_service.save_remote_data(new_data)
             self.refresh_remote_driven_tabs()
 
-        AdminMenuModal(self, self.remote_service.data, self.i18n.t, _on_saved)
+        AdminMenuModal(
+            self,
+            self.remote_service.data,
+            self.i18n.t,
+            _on_saved,
+            current_plugin_config=self.plugin_config,
+        )
 
     def refresh_remote_driven_tabs(self) -> None:
+        if apply_remote_default_tuning_if_needed(self.plugin_config, self.settings.data, self.remote_service.data):
+            self.settings.save()
+            self.save_plugin_config_now()
+            if "tuning" in self._tabs:
+                self._tabs["tuning"].load_from_config()
         self._tabs["catalog"].render_cards()
         self._tabs["launcher"].render_remote_data()
         self._tabs["donate"].render_remote_data()
@@ -841,8 +835,6 @@ class TSSoundStudioApp(_BaseWindow):
         self.focus_force()
 
     def quit_app(self) -> None:
-        if hasattr(self, "key_listener"):
-            self.key_listener.stop()
         self.monitor.stop()
         self.tray.stop()
         try:
