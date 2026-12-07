@@ -129,7 +129,9 @@ def _get_windows_known_documents() -> list[Path]:
     # 3. Standard & OneDrive candidates
     dirs.extend([
         Path.home() / "Documents",
+        Path.home() / "Документы",
         Path.home() / "OneDrive" / "Documents",
+        Path.home() / "OneDrive" / "Документы",
     ])
     for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         od = os.environ.get(env_key)
@@ -355,6 +357,16 @@ def restore_stock_sounds(game: str, custom_docs_dir: Path | None = None) -> Repl
 
 
 _SCS_KEY_TO_VK_NAME: dict[str, str] = {
+    "key0": "0",
+    "key1": "1",
+    "key2": "2",
+    "key3": "3",
+    "key4": "4",
+    "key5": "5",
+    "key6": "6",
+    "key7": "7",
+    "key8": "8",
+    "key9": "9",
     "lbracket": "[",
     "rbracket": "]",
     "semicolon": ";",
@@ -366,6 +378,12 @@ _SCS_KEY_TO_VK_NAME: dict[str, str] = {
     "minus": "-",
     "equal": "=",
     "grave": "`",
+    "space": "SPACE",
+    "tab": "TAB",
+    "enter": "ENTER",
+    "return": "ENTER",
+    "backspace": "BACKSPACE",
+    "esc": "ESC",
     "pgup": "PAGEUP",
     "pgdn": "PAGEDOWN",
     "home": "HOME",
@@ -389,30 +407,169 @@ _SCS_KEY_TO_VK_NAME: dict[str, str] = {
     "numplus": "ADD",
     "numminus": "SUBTRACT",
     "nummultiply": "MULTIPLY",
+    "numstar": "MULTIPLY",
     "numdivide": "DIVIDE",
+    "numslash": "DIVIDE",
     "numperiod": "DECIMAL",
+    "numdel": "DECIMAL",
+    "numenter": "ENTER",
 }
 
+_SCS_MODIFIER_KEYS = {
+    "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "shift", "ctrl", "alt",
+}
 
-def detect_window_keys_from_profiles(game: str, custom_docs_dir: Path | None = None) -> dict[str, str]:
-    """Read-only scan of ETS2/ATS controls.sii files to extract the user's bound window open/close keys."""
-    configs = find_profile_config_files(game, custom_docs_dir=custom_docs_dir)
-    control_files: list[Path] = []
-    for cfg in configs:
-        ctrl = cfg.parent / "controls.sii"
-        if ctrl.exists():
-            control_files.append(ctrl)
+# Real ETS2/ATS controls.sii mix names (plus legacy aliases)
+_WINDOW_MIX_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("window_left_open_key", ("window_l_op", "win_open_l", "wnd_open_l")),
+    ("window_left_close_key", ("window_l_cl", "win_close_l", "wnd_close_l")),
+    ("window_right_open_key", ("window_r_op", "win_open_r", "wnd_open_r")),
+    ("window_right_close_key", ("window_r_cl", "win_close_r", "wnd_close_r")),
+)
 
-    # Prefer the most recently modified profile
-    control_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+_CAMERA_MIX_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("1", ("cam1", "camera_1")),
+    ("2", ("cam2", "camera_2")),
+    ("3", ("cam3", "camera_3")),
+    ("4", ("cam4", "camera_4")),
+    ("5", ("cam5", "camera_5")),
+    ("6", ("cam6", "camera_6")),
+    ("7", ("cam7", "camera_7")),
+    ("8", ("cam8", "camera_8")),
+    ("0", ("cam0", "camera_0")),
+    ("cycle", ("camcycle", "camera_cycle", "cam_cycle", "cam9")),
+)
 
-    scs_mix_map = {
-        "win_open_l": "window_left_open_key",
-        "win_close_l": "window_left_close_key",
-        "win_open_r": "window_right_open_key",
-        "win_close_r": "window_right_close_key",
-    }
-    found: dict[str, str] = {}
+
+def _scs_token_to_vk_name(raw_token: str) -> str:
+    raw = raw_token.strip().lower()
+    if not raw:
+        return ""
+    if raw in _SCS_KEY_TO_VK_NAME:
+        return _SCS_KEY_TO_VK_NAME[raw]
+    if len(raw) == 1 and raw.isalnum():
+        return raw.upper()
+    if re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", raw):
+        return raw.upper()
+    return raw.upper()
+
+
+def _extract_primary_keyboard_key(expr: str) -> str:
+    """Extract the primary keyboard key from an SCS mix expression like `keyboard.u?0 | semantical.window_l_op?0`."""
+    tokens = re.findall(r"keyboard\.([a-z0-9_]+)\?", expr, re.IGNORECASE)
+    if not tokens:
+        return ""
+    # Prefer the first non-modifier key (handles combos like `keyboard.lshift?0 & keyboard.u?0`)
+    for tok in tokens:
+        if tok.lower() not in _SCS_MODIFIER_KEYS:
+            return _scs_token_to_vk_name(tok)
+    return _scs_token_to_vk_name(tokens[0])
+
+
+def parse_controls_sii_text(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Parse ETS2/ATS controls.sii text and return (window_keys, camera_keys)."""
+    mix_exprs: dict[str, str] = {}
+    for m in re.finditer(r"mix\s+([a-zA-Z0-9_]+)\s+`([^`]*)`", text):
+        mix_name = m.group(1).lower()
+        if mix_name not in mix_exprs:
+            mix_exprs[mix_name] = m.group(2)
+
+    window_keys: dict[str, str] = {}
+    for dst_key, aliases in _WINDOW_MIX_GROUPS:
+        for alias in aliases:
+            expr = mix_exprs.get(alias)
+            if not expr:
+                continue
+            vk_name = _extract_primary_keyboard_key(expr)
+            if vk_name:
+                window_keys[dst_key] = vk_name
+                break
+
+    camera_keys: dict[str, str] = {}
+    for cam_slot, aliases in _CAMERA_MIX_GROUPS:
+        for alias in aliases:
+            expr = mix_exprs.get(alias)
+            if not expr:
+                continue
+            vk_name = _extract_primary_keyboard_key(expr)
+            if vk_name:
+                camera_keys[cam_slot] = vk_name
+                break
+
+    return window_keys, camera_keys
+
+
+def find_profile_controls_files(game: str, custom_docs_dir: Path | None = None) -> list[Path]:
+    """Find all ETS2/ATS controls.sii files across Documents, OneDrive, profiles, steam_profiles, and Steam Cloud userdata.
+
+    Sorted newest-modified first so the user's active profile is always preferred.
+    """
+    profile_roots: list[Path] = []
+
+    if custom_docs_dir is not None:
+        base = Path(custom_docs_dir)
+        if base.exists():
+            if (base / "profiles").exists():
+                profile_roots.append(base / "profiles")
+            if (base / "steam_profiles").exists():
+                profile_roots.append(base / "steam_profiles")
+            if not profile_roots:
+                profile_roots.append(base)
+    else:
+        for base in get_documents_game_dirs(game):
+            for sub in ("profiles", "steam_profiles"):
+                pdir = base / sub
+                if pdir.exists():
+                    profile_roots.append(pdir)
+        profile_roots.extend(_find_steam_cloud_profile_dirs(game))
+
+    found: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        if not p.is_file():
+            return
+        try:
+            key = str(p.resolve()).lower()
+        except OSError:
+            key = str(p).lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(p)
+
+    for pdir in profile_roots:
+        if not pdir.exists():
+            continue
+        _add(pdir / "controls.sii")
+        try:
+            for entry in pdir.iterdir():
+                if entry.is_dir():
+                    _add(entry / "controls.sii")
+        except OSError:
+            continue
+
+    def _safe_mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    found.sort(key=_safe_mtime, reverse=True)
+    return found
+
+
+def detect_controls_from_profiles(
+    game: str,
+    custom_docs_dir: Path | None = None,
+) -> tuple[dict[str, str], dict[str, str], Path | None]:
+    """Read-only scan of the newest ETS2/ATS controls.sii files to extract window and camera keybinds.
+
+    Returns (window_keys, camera_keys, source_controls_path).
+    """
+    control_files = find_profile_controls_files(game, custom_docs_dir=custom_docs_dir)
+    window_keys: dict[str, str] = {}
+    camera_keys: dict[str, str] = {}
+    source_path: Path | None = None
 
     for ctrl in control_files:
         try:
@@ -420,17 +577,28 @@ def detect_window_keys_from_profiles(game: str, custom_docs_dir: Path | None = N
         except OSError:
             continue
 
-        for scs_mix, dst_key in scs_mix_map.items():
-            if dst_key in found:
-                continue
-            m = re.search(rf"mix\s+{scs_mix}\s+`[^`]*keyboard\.([a-z0-9_]+)\?", text, re.IGNORECASE)
-            if m:
-                raw = m.group(1).lower()
-                mapped = _SCS_KEY_TO_VK_NAME.get(raw, raw.upper())
-                found[dst_key] = mapped
+        w_found, c_found = parse_controls_sii_text(text)
+        if not w_found and not c_found:
+            continue
 
-        if len(found) >= 2:
+        if source_path is None:
+            source_path = ctrl
+
+        for k, v in w_found.items():
+            window_keys.setdefault(k, v)
+        for k, v in c_found.items():
+            camera_keys.setdefault(k, v)
+
+        # Stop once we have left window open/close (or both windows) and camera binds from the newest profile
+        if ("window_left_open_key" in window_keys and "window_left_close_key" in window_keys) and camera_keys:
             break
 
-    return found
+    return window_keys, camera_keys, source_path
+
+
+def detect_window_keys_from_profiles(game: str, custom_docs_dir: Path | None = None) -> dict[str, str]:
+    """Read-only scan of ETS2/ATS controls.sii files to extract the user's bound window open/close keys."""
+    window_keys, _camera_keys, _src = detect_controls_from_profiles(game, custom_docs_dir=custom_docs_dir)
+    return window_keys
+
 

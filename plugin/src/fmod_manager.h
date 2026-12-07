@@ -18,6 +18,20 @@ struct audio_driver_info_t
     std::string name;
 };
 
+struct input_bindings_snapshot_t
+{
+    int mute_vk = 0;
+    int dim_vk = 0;
+    bool dsp_enabled = false;
+    bool camera_tracking = false;
+    int win_toggle_vk = 0;
+    int win_l_open_vk = 0;
+    int win_l_close_vk = 0;
+    int win_r_open_vk = 0;
+    int win_r_close_vk = 0;
+    int cam_vks[10] = {0}; // 0..8 = cam0..cam8, 9 = camcycle
+};
+
 class fmod_manager
 {
     FMOD::System* core_system_ = nullptr;
@@ -68,11 +82,23 @@ class fmod_manager
     float last_load_ = 0.0f;
     float last_turbo_ = 0.0f;
 
-    // Auto-detected ETS2/ATS controls.sii window keys (fallback when config keys are blank or invalid)
+    // Auto-detected ETS2/ATS controls.sii window & camera keys (fallback when config keys are blank or invalid)
     std::string auto_win_left_open_;
     std::string auto_win_left_close_;
     std::string auto_win_right_open_;
     std::string auto_win_right_close_;
+    std::unordered_map<std::string, std::string> auto_camera_keys_;
+    std::string controls_source_;
+
+    // Thread-safe snapshot of resolved VK bindings for the dedicated 60 Hz background key listener thread
+    mutable std::mutex bindings_mutex_;
+    input_bindings_snapshot_t bindings_snapshot_{};
+
+    // Redundant live_input.json fallback (from Python GlobalKeyListener) when no direct C++ key event occurred recently
+    std::chrono::steady_clock::time_point last_direct_input_time_{};
+    bool has_direct_input_ = false;
+    std::chrono::steady_clock::time_point last_live_input_check_{};
+    int64_t last_live_input_seq_ = -1;
 
     // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
     std::string current_truck_id_;
@@ -105,6 +131,8 @@ class fmod_manager
     void apply_3d_source_positions();
     void update_3d_listener();
     void auto_detect_window_keys_from_scs();
+    void refresh_input_bindings_snapshot();
+    void check_live_input_file();
     void unload_mod_banks();
     std::vector<std::string> resolve_banks_for_truck(std::string& out_profile_key) const;
     std::vector<std::string> read_selected_banks_txt() const;
@@ -154,6 +182,9 @@ public:
     float get_window_left() const { return wnd_left_; }
     float get_window_right() const { return wnd_right_; }
     std::string get_effective_window_key(int which) const; // 0=L_open, 1=L_close, 2=R_open, 3=R_close
+    std::string get_effective_camera_key(int slot) const;  // 0..8 = cam0..cam8, 9 = camcycle
+    input_bindings_snapshot_t get_input_bindings_snapshot() const;
+    void mark_direct_input_activity();
 
     // Truck configuration callback
     void on_truck_changed(const std::string& truck_id,

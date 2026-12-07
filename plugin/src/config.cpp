@@ -109,6 +109,21 @@ bool config::load_config()
         dsp.window_left_close_key = get_or<std::string>(d, "window_left_close_key", "");
         dsp.window_right_open_key = get_or<std::string>(d, "window_right_open_key", "");
         dsp.window_right_close_key = get_or<std::string>(d, "window_right_close_key", "");
+        dsp.camera_keys.clear();
+        if (d.contains("camera_keys") && d["camera_keys"].is_object())
+        {
+            for (auto cit = d["camera_keys"].begin(); cit != d["camera_keys"].end(); ++cit)
+            {
+                if (cit.value().is_string())
+                {
+                    const auto val = common::trim(cit.value().get<std::string>());
+                    if (!val.empty())
+                    {
+                        dsp.camera_keys[common::to_lower(cit.key())] = val;
+                    }
+                }
+            }
+        }
     }
 
     default_banks.clear();
@@ -219,7 +234,8 @@ bool config::save_config() const
         {"window_left_open_key", dsp.window_left_open_key},
         {"window_left_close_key", dsp.window_left_close_key},
         {"window_right_open_key", dsp.window_right_open_key},
-        {"window_right_close_key", dsp.window_right_close_key}
+        {"window_right_close_key", dsp.window_right_close_key},
+        {"camera_keys", dsp.camera_keys}
     };
     j["default_banks"] = default_banks;
 

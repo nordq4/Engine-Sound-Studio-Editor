@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ts-fmod-plugin VERSION 2.0.0 LANGUAGES CXX)
+project(ts-fmod-plugin VERSION 3.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,8 @@ if(MSVC)
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/fmodstudio_vc.lib"
         ole32
         user32
+        advapi32
+        shell32
     )
 else()
     target_link_libraries(ts-fmod-plugin PRIVATE
@@ -42,6 +44,8 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/fmodstudio_vc.lib"
         ole32
         user32
+        advapi32
+        shell32
     )
     set_target_properties(ts-fmod-plugin PROPERTIES PREFIX "")
 endif()

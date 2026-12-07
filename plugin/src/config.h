@@ -38,6 +38,8 @@ struct dsp_settings_t
     std::string window_left_close_key;
     std::string window_right_open_key;
     std::string window_right_close_key;
+    // Optional custom camera keybinds read from controls.sii ("0".."8", "cycle")
+    std::unordered_map<std::string, std::string> camera_keys;
 };
 
 class config

@@ -681,8 +681,9 @@ void fmod_manager::update_acoustics(const float dt)
         target_openness = std::clamp(current_window_open_, 0.0f, 1.0f);
     }
 
-    // Smooth single-path transition (~0.25s full 0->1 or 1->0 morph — no clicks, no dual-layer overlap)
-    constexpr float morph_rate = 4.5f;
+    // Responsive single-path transition (~0.10s gentle anti-click glide on camera switches,
+    // while seamlessly tracking the ~1.67s smooth window roll animation without sluggish lag)
+    constexpr float morph_rate = 10.0f;
     const float open_step = std::clamp(dt, 0.001f, 0.1f) * morph_rate;
     const float prev_open = smooth_openness_;
     if (smooth_openness_ < target_openness)
@@ -696,7 +697,7 @@ void fmod_manager::update_acoustics(const float dt)
 
     // Smoothly attenuate interior cabin clicks/blinkers when camera is outside the cab
     const float target_int = camera_outside_ ? 0.15f : 1.0f;
-    const float int_step = std::clamp(dt, 0.001f, 0.1f) * 4.0f;
+    const float int_step = std::clamp(dt, 0.001f, 0.1f) * 5.0f;
     const float prev_int = smooth_interior_gain_;
     if (smooth_interior_gain_ < target_int)
     {
@@ -743,96 +744,312 @@ void fmod_manager::update_acoustics(const float dt)
     }
 }
 
+namespace
+{
+    std::wstring read_registry_wstring(HKEY root, const wchar_t* subkey, const wchar_t* value_name)
+    {
+        HKEY hkey = nullptr;
+        if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hkey) != ERROR_SUCCESS)
+        {
+            return L"";
+        }
+        DWORD type = 0;
+        DWORD size = 0;
+        std::wstring result;
+        if (RegQueryValueExW(hkey, value_name, nullptr, &type, nullptr, &size) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0)
+        {
+            std::wstring raw(size / sizeof(wchar_t), L'\0');
+            if (RegQueryValueExW(hkey, value_name, nullptr, &type,
+                                 reinterpret_cast<LPBYTE>(raw.data()), &size) == ERROR_SUCCESS)
+            {
+                while (!raw.empty() && raw.back() == L'\0') raw.pop_back();
+                if (type == REG_EXPAND_SZ)
+                {
+                    wchar_t expanded[1024] = {0};
+                    const DWORD n = ExpandEnvironmentStringsW(raw.c_str(), expanded, 1024);
+                    if (n > 0 && n <= 1024)
+                    {
+                        result = expanded;
+                    }
+                    else
+                    {
+                        result = raw;
+                    }
+                }
+                else
+                {
+                    result = raw;
+                }
+            }
+        }
+        RegCloseKey(hkey);
+        return result;
+    }
+
+    std::wstring get_env_wstring(const wchar_t* name)
+    {
+        wchar_t buf[1024] = {0};
+        const DWORD n = GetEnvironmentVariableW(name, buf, 1024);
+        if (n > 0 && n < 1024)
+        {
+            return std::wstring(buf, n);
+        }
+        return L"";
+    }
+}
+
 void fmod_manager::auto_detect_window_keys_from_scs()
 {
-    // Read-only scan of the user's most recently modified ETS2/ATS controls.sii so window muffling
-    // knows the exact window keys automatically without manual setup (100% MP-safe).
-    const std::string game_folder = (common::to_lower(game_id_) == "ats")
-                                        ? "American Truck Simulator"
-                                        : "Euro Truck Simulator 2";
+    // Read-only scan of the user's most recently modified ETS2/ATS controls.sii across
+    // Documents (KnownFolder + Registry Shell Folders + OneDrive), profiles/, steam_profiles/,
+    // and Steam Cloud <Steam>/userdata/<uid>/<appid>/remote/profiles/ (100% MP-safe).
+    const bool is_ats = (common::to_lower(game_id_) == "ats");
+    const std::wstring game_folder = is_ats ? L"American Truck Simulator" : L"Euro Truck Simulator 2";
+    const std::wstring app_id = is_ats ? L"270880" : L"227300";
 
-    std::vector<fs::path> doc_roots;
-    if (const char* up = std::getenv("USERPROFILE"))
+    std::vector<fs::path> doc_bases;
+
+    // 1. Win32 SHGetKnownFolderPath(FOLDERID_Documents)
+    PWSTR known_docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &known_docs)) && known_docs != nullptr)
     {
-        doc_roots.emplace_back(fs::path(up) / "Documents" / game_folder);
-        doc_roots.emplace_back(fs::path(up) / "OneDrive" / "Documents" / game_folder);
-    }
-    if (const char* od = std::getenv("OneDrive"))
-    {
-        doc_roots.emplace_back(fs::path(od) / "Documents" / game_folder);
+        doc_bases.emplace_back(fs::path(known_docs));
+        CoTaskMemFree(known_docs);
     }
 
-    std::vector<std::pair<fs::file_time_type, fs::path>> ctrl_files;
-    std::error_code ec;
-    for (const auto& root : doc_roots)
+    // 2. Windows Registry User Shell Folders & Shell Folders -> Personal
+    for (const wchar_t* reg_sub : {
+             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+             L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"})
     {
-        for (const char* sub : {"profiles", "steam_profiles"})
+        const std::wstring personal = read_registry_wstring(HKEY_CURRENT_USER, reg_sub, L"Personal");
+        if (!personal.empty()) doc_bases.emplace_back(fs::path(personal));
+    }
+
+    // 3. Standard & OneDrive paths (wide strings so non-ASCII usernames & localized folders work)
+    const std::wstring userprofile = get_env_wstring(L"USERPROFILE");
+    if (!userprofile.empty())
+    {
+        doc_bases.emplace_back(fs::path(userprofile) / L"Documents");
+        doc_bases.emplace_back(fs::path(userprofile) / L"OneDrive" / L"Documents");
+    }
+    for (const wchar_t* od_env : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"})
+    {
+        const std::wstring od = get_env_wstring(od_env);
+        if (!od.empty())
         {
-            const fs::path pdir = root / sub;
-            if (!fs::exists(pdir, ec)) continue;
-            for (const auto& entry : fs::directory_iterator(pdir, ec))
+            doc_bases.emplace_back(fs::path(od) / L"Documents");
+            doc_bases.emplace_back(fs::path(od) / L"\u0414\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u044b");
+        }
+    }
+
+    // Collect profile roots: Documents/<Game>/(profiles|steam_profiles) + Steam Cloud userdata
+    std::vector<std::pair<fs::path, std::string>> profile_roots;
+    std::error_code ec;
+
+    for (const auto& base : doc_bases)
+    {
+        const fs::path game_root = base / game_folder;
+        if (!fs::exists(game_root, ec)) continue;
+        profile_roots.emplace_back(game_root / L"steam_profiles", "steam_profiles");
+        profile_roots.emplace_back(game_root / L"profiles", "profiles");
+    }
+
+    // 4. Steam Cloud profiles: <Steam>/userdata/<uid>/<appid>/remote/profiles
+    std::vector<fs::path> steam_roots;
+    const std::wstring reg_steam_cu = read_registry_wstring(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath");
+    if (!reg_steam_cu.empty()) steam_roots.emplace_back(reg_steam_cu);
+    const std::wstring reg_steam_lm32 =
+        read_registry_wstring(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath");
+    if (!reg_steam_lm32.empty()) steam_roots.emplace_back(reg_steam_lm32);
+    const std::wstring reg_steam_lm64 =
+        read_registry_wstring(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath");
+    if (!reg_steam_lm64.empty()) steam_roots.emplace_back(reg_steam_lm64);
+    for (const wchar_t* fallback_steam : {
+             L"C:\\Program Files (x86)\\Steam",
+             L"C:\\Program Files\\Steam",
+             L"D:\\Steam",
+             L"E:\\Steam"})
+    {
+        steam_roots.emplace_back(fallback_steam);
+    }
+
+    for (const auto& sroot : steam_roots)
+    {
+        const fs::path userdata = sroot / L"userdata";
+        if (!fs::exists(userdata, ec)) continue;
+        for (const auto& uid_entry : fs::directory_iterator(userdata, ec))
+        {
+            if (!uid_entry.is_directory(ec)) continue;
+            const fs::path cloud_prof = uid_entry.path() / app_id / L"remote" / L"profiles";
+            if (fs::exists(cloud_prof, ec))
             {
-                if (!entry.is_directory(ec)) continue;
-                const fs::path ctrl = entry.path() / "controls.sii";
-                if (fs::exists(ctrl, ec))
-                {
-                    const auto mt = fs::last_write_time(ctrl, ec);
-                    if (!ec) ctrl_files.emplace_back(mt, ctrl);
-                }
+                profile_roots.emplace_back(cloud_prof, "Steam Cloud");
+            }
+        }
+    }
+
+    struct ctrl_candidate_t
+    {
+        fs::file_time_type mtime;
+        fs::path path;
+        std::string source_label;
+    };
+    std::vector<ctrl_candidate_t> ctrl_files;
+    std::unordered_set<std::string> seen_paths;
+
+    for (const auto& [pdir, label] : profile_roots)
+    {
+        if (!fs::exists(pdir, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(pdir, ec))
+        {
+            if (!entry.is_directory(ec)) continue;
+            const fs::path ctrl = entry.path() / L"controls.sii";
+            if (!fs::exists(ctrl, ec)) continue;
+            const std::string norm_key = common::to_lower(ctrl.u8string());
+            if (!seen_paths.insert(norm_key).second) continue;
+            const auto mt = fs::last_write_time(ctrl, ec);
+            if (!ec)
+            {
+                ctrl_files.push_back({mt, ctrl, label});
             }
         }
     }
 
     if (ctrl_files.empty()) return;
     std::sort(ctrl_files.begin(), ctrl_files.end(),
-              [](const auto& a, const auto& b) { return a.first > b.first; });
+              [](const auto& a, const auto& b) { return a.mtime > b.mtime; });
 
     static const std::unordered_map<std::string, std::string> scs_to_vk = {
+        {"key0", "0"}, {"key1", "1"}, {"key2", "2"}, {"key3", "3"}, {"key4", "4"},
+        {"key5", "5"}, {"key6", "6"}, {"key7", "7"}, {"key8", "8"}, {"key9", "9"},
         {"lbracket", "["}, {"rbracket", "]"}, {"semicolon", ";"}, {"apostrophe", "'"},
         {"comma", ","}, {"period", "."}, {"slash", "/"}, {"backslash", "\\"},
-        {"minus", "-"}, {"equal", "="}, {"grave", "`"}, {"pgup", "PAGEUP"},
-        {"pgdn", "PAGEDOWN"}, {"home", "HOME"}, {"end", "END"}, {"ins", "INSERT"},
-        {"del", "DELETE"}, {"uarrow", "UP"}, {"darrow", "DOWN"}, {"larrow", "LEFT"},
-        {"rarrow", "RIGHT"}, {"num0", "NUMPAD0"}, {"num1", "NUMPAD1"}, {"num2", "NUMPAD2"},
-        {"num3", "NUMPAD3"}, {"num4", "NUMPAD4"}, {"num5", "NUMPAD5"}, {"num6", "NUMPAD6"},
-        {"num7", "NUMPAD7"}, {"num8", "NUMPAD8"}, {"num9", "NUMPAD9"},
-        {"numplus", "ADD"}, {"numminus", "SUBTRACT"}, {"nummultiply", "MULTIPLY"},
-        {"numdivide", "DIVIDE"}, {"numperiod", "DECIMAL"}
+        {"minus", "-"}, {"equal", "="}, {"grave", "`"}, {"space", "SPACE"},
+        {"tab", "TAB"}, {"enter", "ENTER"}, {"return", "ENTER"}, {"backspace", "BACKSPACE"},
+        {"esc", "ESC"}, {"pgup", "PAGEUP"}, {"pgdn", "PAGEDOWN"}, {"home", "HOME"},
+        {"end", "END"}, {"ins", "INSERT"}, {"del", "DELETE"}, {"uarrow", "UP"},
+        {"darrow", "DOWN"}, {"larrow", "LEFT"}, {"rarrow", "RIGHT"},
+        {"num0", "NUMPAD0"}, {"num1", "NUMPAD1"}, {"num2", "NUMPAD2"}, {"num3", "NUMPAD3"},
+        {"num4", "NUMPAD4"}, {"num5", "NUMPAD5"}, {"num6", "NUMPAD6"}, {"num7", "NUMPAD7"},
+        {"num8", "NUMPAD8"}, {"num9", "NUMPAD9"}, {"numplus", "ADD"}, {"numminus", "SUBTRACT"},
+        {"nummultiply", "MULTIPLY"}, {"numstar", "MULTIPLY"}, {"numdivide", "DIVIDE"},
+        {"numslash", "DIVIDE"}, {"numperiod", "DECIMAL"}, {"numdel", "DECIMAL"}, {"numenter", "ENTER"}
     };
 
-    auto parse_mix_key = [&](const std::string& line, const char* mix_name) -> std::string {
-        const std::string needle = std::string("mix ") + mix_name + " ";
-        if (line.find(needle) == std::string::npos) return "";
-        const auto kb_pos = line.find("keyboard.");
-        if (kb_pos == std::string::npos) return "";
-        const size_t start = kb_pos + 9;
-        size_t end = start;
-        while (end < line.size() && (std::isalnum(static_cast<unsigned char>(line[end])) || line[end] == '_'))
+    static const std::unordered_set<std::string> scs_modifiers = {
+        "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "shift", "ctrl", "alt"
+    };
+
+    auto parse_mix_key = [&](const std::string& line, const std::vector<const char*>& mix_names) -> std::string {
+        bool matched_name = false;
+        for (const char* mix_name : mix_names)
         {
-            ++end;
+            const std::string needle = std::string("mix ") + mix_name + " ";
+            if (line.find(needle) != std::string::npos)
+            {
+                matched_name = true;
+                break;
+            }
         }
-        if (end <= start) return "";
-        const std::string raw = common::to_lower(line.substr(start, end - start));
-        const auto it = scs_to_vk.find(raw);
-        return (it != scs_to_vk.end()) ? it->second : common::to_upper(raw);
+        if (!matched_name) return "";
+
+        const auto bt_open = line.find('`');
+        const auto bt_close = (bt_open != std::string::npos) ? line.find('`', bt_open + 1) : std::string::npos;
+        const std::string expr = (bt_open != std::string::npos && bt_close != std::string::npos)
+                                     ? line.substr(bt_open + 1, bt_close - bt_open - 1)
+                                     : line;
+
+        std::string first_any;
+        size_t pos = 0;
+        while ((pos = expr.find("keyboard.", pos)) != std::string::npos)
+        {
+            const size_t start = pos + 9;
+            size_t end = start;
+            while (end < expr.size() && (std::isalnum(static_cast<unsigned char>(expr[end])) || expr[end] == '_'))
+            {
+                ++end;
+            }
+            pos = end;
+            if (end <= start) continue;
+            const std::string raw = common::to_lower(expr.substr(start, end - start));
+            const auto it = scs_to_vk.find(raw);
+            const std::string mapped = (it != scs_to_vk.end()) ? it->second : common::to_upper(raw);
+            if (first_any.empty()) first_any = mapped;
+            if (scs_modifiers.find(raw) == scs_modifiers.end())
+            {
+                return mapped;
+            }
+        }
+        return first_any;
     };
 
-    for (const auto& [_mt, ctrl_path] : ctrl_files)
+    static const std::vector<std::pair<std::string, std::vector<const char*>>> cam_mix_defs = {
+        {"1", {"cam1", "camera_1"}},
+        {"2", {"cam2", "camera_2"}},
+        {"3", {"cam3", "camera_3"}},
+        {"4", {"cam4", "camera_4"}},
+        {"5", {"cam5", "camera_5"}},
+        {"6", {"cam6", "camera_6"}},
+        {"7", {"cam7", "camera_7"}},
+        {"8", {"cam8", "camera_8"}},
+        {"0", {"cam0", "camera_0"}},
+        {"cycle", {"camcycle", "camera_cycle", "cam_cycle", "cam9"}}
+    };
+
+    for (const auto& cand : ctrl_files)
     {
-        std::ifstream in(ctrl_path);
+        std::ifstream in(cand.path);
         if (!in.is_open()) continue;
+        bool any_from_file = false;
         std::string line;
         while (std::getline(in, line))
         {
-            if (auto_win_left_open_.empty()) auto_win_left_open_ = parse_mix_key(line, "win_open_l");
-            if (auto_win_left_close_.empty()) auto_win_left_close_ = parse_mix_key(line, "win_close_l");
-            if (auto_win_right_open_.empty()) auto_win_right_open_ = parse_mix_key(line, "win_open_r");
-            if (auto_win_right_close_.empty()) auto_win_right_close_ = parse_mix_key(line, "win_close_r");
+            if (line.find("mix ") == std::string::npos) continue;
+
+            if (auto_win_left_open_.empty())
+            {
+                auto k = parse_mix_key(line, {"window_l_op", "win_open_l", "wnd_open_l"});
+                if (!k.empty()) { auto_win_left_open_ = k; any_from_file = true; }
+            }
+            if (auto_win_left_close_.empty())
+            {
+                auto k = parse_mix_key(line, {"window_l_cl", "win_close_l", "wnd_close_l"});
+                if (!k.empty()) { auto_win_left_close_ = k; any_from_file = true; }
+            }
+            if (auto_win_right_open_.empty())
+            {
+                auto k = parse_mix_key(line, {"window_r_op", "win_open_r", "wnd_open_r"});
+                if (!k.empty()) { auto_win_right_open_ = k; any_from_file = true; }
+            }
+            if (auto_win_right_close_.empty())
+            {
+                auto k = parse_mix_key(line, {"window_r_cl", "win_close_r", "wnd_close_r"});
+                if (!k.empty()) { auto_win_right_close_ = k; any_from_file = true; }
+            }
+
+            for (const auto& [slot, names] : cam_mix_defs)
+            {
+                if (auto_camera_keys_.find(slot) != auto_camera_keys_.end()) continue;
+                auto k = parse_mix_key(line, names);
+                if (!k.empty())
+                {
+                    auto_camera_keys_[slot] = k;
+                    any_from_file = true;
+                }
+            }
         }
-        if (!auto_win_left_open_.empty() || !auto_win_left_close_.empty())
+
+        if (any_from_file && controls_source_.empty())
         {
-            std::string msg = "[TS-Sound-Studio] Auto-detected window keys from controls.sii: open='" +
-                              auto_win_left_open_ + "', close='" + auto_win_left_close_ + "'";
+            controls_source_ = cand.source_label;
+        }
+        if ((!auto_win_left_open_.empty() && !auto_win_left_close_.empty()) && !auto_camera_keys_.empty())
+        {
+            std::string msg = "[TS-Sound-Studio] Auto-detected controls.sii (" + cand.source_label +
+                              "): win_open='" + auto_win_left_open_ + "', win_close='" + auto_win_left_close_ +
+                              "', cameras=" + std::to_string(auto_camera_keys_.size());
             scs_log_(SCS_LOG_TYPE_message, msg.c_str());
             break;
         }
@@ -857,6 +1074,124 @@ std::string fmod_manager::get_effective_window_key(const int which) const
         case 2: return clean_or(config->dsp.window_right_open_key, auto_win_right_open_);
         case 3: return clean_or(config->dsp.window_right_close_key, auto_win_right_close_);
         default: return "";
+    }
+}
+
+std::string fmod_manager::get_effective_camera_key(const int slot) const
+{
+    const std::string key = (slot == 9) ? std::string("cycle") : std::to_string(slot);
+    if (config != nullptr)
+    {
+        const auto it = config->dsp.camera_keys.find(key);
+        if (it != config->dsp.camera_keys.end())
+        {
+            const std::string p = common::trim(it->second);
+            if (!p.empty() && p != "??" && common::parse_virtual_key(p) != 0)
+            {
+                return p;
+            }
+        }
+    }
+    const auto ait = auto_camera_keys_.find(key);
+    if (ait != auto_camera_keys_.end())
+    {
+        return ait->second;
+    }
+    return "";
+}
+
+void fmod_manager::refresh_input_bindings_snapshot()
+{
+    input_bindings_snapshot_t snap{};
+    if (config != nullptr)
+    {
+        snap.mute_vk = common::parse_virtual_key(config->mute_hotkey);
+        snap.dim_vk = common::parse_virtual_key(config->dim_hotkey);
+        snap.dsp_enabled = config->dsp.enabled;
+        snap.camera_tracking = config->dsp.camera_tracking;
+        snap.win_toggle_vk = common::parse_virtual_key(config->dsp.window_toggle_key);
+        snap.win_l_open_vk = common::parse_virtual_key(get_effective_window_key(0));
+        snap.win_l_close_vk = common::parse_virtual_key(get_effective_window_key(1));
+        snap.win_r_open_vk = common::parse_virtual_key(get_effective_window_key(2));
+        snap.win_r_close_vk = common::parse_virtual_key(get_effective_window_key(3));
+        for (int i = 0; i < 10; ++i)
+        {
+            snap.cam_vks[i] = common::parse_virtual_key(get_effective_camera_key(i));
+        }
+    }
+    std::lock_guard<std::mutex> lk(bindings_mutex_);
+    bindings_snapshot_ = snap;
+}
+
+input_bindings_snapshot_t fmod_manager::get_input_bindings_snapshot() const
+{
+    std::lock_guard<std::mutex> lk(bindings_mutex_);
+    return bindings_snapshot_;
+}
+
+void fmod_manager::mark_direct_input_activity()
+{
+    last_direct_input_time_ = std::chrono::steady_clock::now();
+    has_direct_input_ = true;
+}
+
+void fmod_manager::check_live_input_file()
+{
+    if (plugin_files_dir_.empty() || config == nullptr) return;
+    if (!config->dsp.enabled && !config->dsp.camera_tracking) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_live_input_check_).count() < 50)
+    {
+        return;
+    }
+    last_live_input_check_ = now;
+
+    // If the plugin's own 60 Hz WinAPI thread processed a key within the last 250ms, prefer direct input
+    if (has_direct_input_ &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_direct_input_time_).count() < 250)
+    {
+        return;
+    }
+
+    std::error_code ec;
+    const fs::path live_path = plugin_files_dir_ / "live_input.json";
+    if (!fs::exists(live_path, ec)) return;
+
+    std::ifstream in(live_path);
+    if (!in.is_open()) return;
+
+    try
+    {
+        nlohmann::json j;
+        in >> j;
+        if (!j.is_object()) return;
+
+        const int64_t seq = j.value("seq", static_cast<int64_t>(-1));
+        if (seq <= last_live_input_seq_) return;
+
+        const double ts = j.value("timestamp", 0.0);
+        const double now_epoch = std::chrono::duration<double>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+        if (ts > 0.0 && std::fabs(now_epoch - ts) > 3.0)
+        {
+            last_live_input_seq_ = seq;
+            return;
+        }
+
+        last_live_input_seq_ = seq;
+        if (j.contains("wnd_left") && j.contains("wnd_right"))
+        {
+            set_window_positions(j["wnd_left"].get<float>(), j["wnd_right"].get<float>());
+        }
+        if (config->dsp.camera_tracking && j.contains("camera_mode"))
+        {
+            set_camera_mode(j["camera_mode"].get<int>());
+        }
+    }
+    catch (...)
+    {
     }
 }
 
@@ -897,6 +1232,7 @@ bool fmod_manager::init()
     config = std::make_unique<::config>(scs_log_, plugin_files_dir_);
     config->load_config();
     auto_detect_window_keys_from_scs();
+    refresh_input_bindings_snapshot();
     runtime_muted_ = config->plugin_muted;
     runtime_dimmed_ = config->plugin_dimmed;
 
@@ -928,6 +1264,7 @@ bool fmod_manager::init()
     capture_file_mtimes();
     last_reload_check_ = std::chrono::steady_clock::now();
     last_status_write_ = last_reload_check_;
+    last_live_input_check_ = last_reload_check_;
     write_runtime_status(true);
 
     return true;
@@ -1892,6 +2229,7 @@ void fmod_manager::check_hot_reload()
         {
             auto_detect_window_keys_from_scs();
         }
+        refresh_input_bindings_snapshot();
 
         apply_audio_device();
         apply_category_volumes();
@@ -1949,6 +2287,7 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["smooth_openness"] = smooth_openness_;
     j["win_open_key"] = get_effective_window_key(0);
     j["win_close_key"] = get_effective_window_key(1);
+    j["controls_source"] = controls_source_;
     j["current_driver_index"] = current_driver_index_;
 
     nlohmann::ordered_json dev_arr = nlohmann::ordered_json::array();
@@ -1994,6 +2333,7 @@ void fmod_manager::tick(const float dt, const bool engine_running)
     const bool engine_just_started = engine_running && !engine_running_active_;
     engine_running_active_ = engine_running;
     check_hot_reload();
+    check_live_input_file();
     update_master_gain(dt);
     update_acoustics(dt);
 
@@ -2009,7 +2349,7 @@ void fmod_manager::tick(const float dt, const bool engine_running)
 
     const auto now = std::chrono::steady_clock::now();
     if (status_dirty_ ||
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 350)
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 150)
     {
         last_status_write_ = now;
         sanitize_master_bank_dsps(false);

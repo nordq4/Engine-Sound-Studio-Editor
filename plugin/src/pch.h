@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <combaseapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +34,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 

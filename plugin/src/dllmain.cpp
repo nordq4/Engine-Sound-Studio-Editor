@@ -34,34 +34,63 @@ namespace
     bool g_was_braking = false;
     float g_turbo_pressure = 0.0f;
 
-    // Hotkey edge tracking
-    bool g_prev_mute_key = false;
-    bool g_prev_dim_key = false;
-    bool g_prev_win_toggle_key = false;
-    bool g_prev_win_moving = false;
-    bool g_prev_cam_keys[10] = {false};
+    // Dedicated 60 Hz WinAPI Global Key Listener thread state (100% MP-safe, zero memory hooks)
+    std::atomic<bool> g_input_running{false};
+    std::atomic<bool> g_game_paused_atomic{false};
+    std::atomic<bool> g_game_focused_atomic{true};
+    std::thread g_input_thread;
+
+    struct polled_input_state_t
+    {
+        bool toggle_mute_pending = false;
+        bool toggle_dim_pending = false;
+        bool cam_pending = false;
+        int pending_cam_mode = 1;
+        bool cam_cycle_pending = false;
+        bool win_dirty = false;
+        float wnd_left = 0.0f;
+        float wnd_right = 0.0f;
+        bool win_moving = false;
+        bool direct_activity = false;
+        bool has_toggle_target = false;
+        float toggle_target = 0.0f;
+    };
+    std::mutex g_input_mutex;
+    polled_input_state_t g_input_state{};
+    bool g_prev_win_moving_sfx = false;
 
     std::chrono::steady_clock::time_point g_last_frame_time{};
     bool g_has_frame_time = false;
 
-    bool is_current_process_focused()
+    bool is_game_window_focused()
     {
         const HWND fg = GetForegroundWindow();
         if (fg == nullptr) return false;
         DWORD fg_pid = 0;
         GetWindowThreadProcessId(fg, &fg_pid);
-        return fg_pid == GetCurrentProcessId();
+        if (fg_pid == 0) return false;
+        if (fg_pid == GetCurrentProcessId()) return true;
+
+        HANDLE hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fg_pid);
+        if (hproc == nullptr) return false;
+        char buf[MAX_PATH] = {0};
+        DWORD sz = MAX_PATH;
+        bool match = false;
+        if (QueryFullProcessImageNameA(hproc, 0, buf, &sz) && sz > 0)
+        {
+            std::string full(buf, sz);
+            const auto slash = full.find_last_of("\\/");
+            const std::string exe = common::to_lower(slash != std::string::npos ? full.substr(slash + 1) : full);
+            match = (exe == "eurotrucks2.exe" || exe == "amtrucks.exe");
+        }
+        CloseHandle(hproc);
+        return match;
     }
 
     bool is_key_pressed(const int vk)
     {
         if (vk <= 0) return false;
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
-    }
-
-    bool is_modifier_held()
-    {
-        return is_key_pressed(VK_CONTROL) || is_key_pressed(VK_MENU) || is_key_pressed(VK_SHIFT);
     }
 
     bool should_engine_brake_sound_play()
@@ -72,100 +101,237 @@ namespace
                g_telemetry.effective_clutch < 0.05f;
     }
 
-    void process_hotkeys_and_windows(const float dt)
+    void input_listener_thread_func()
     {
-        if (g_fmod == nullptr || g_fmod->config == nullptr) return;
+        bool prev_mute = false;
+        bool prev_dim = false;
+        bool prev_win_toggle = false;
+        bool prev_cam[10] = {false};
 
-        // Global Mute hotkey (works even when unfocused or in-game)
-        const int mute_vk = common::parse_virtual_key(g_fmod->config->mute_hotkey);
-        const bool mute_down = is_key_pressed(mute_vk);
-        if (mute_down && !g_prev_mute_key)
+        auto last_t = std::chrono::steady_clock::now();
+
+        while (g_input_running.load(std::memory_order_relaxed))
         {
-            g_fmod->toggle_mute();
-        }
-        g_prev_mute_key = mute_down;
+            const auto now = std::chrono::steady_clock::now();
+            float dt = std::chrono::duration<float>(now - last_t).count();
+            last_t = now;
+            dt = std::clamp(dt, 0.001f, 0.1f);
 
-        // Quiet Mode (Dim) hotkey
-        const int dim_vk = common::parse_virtual_key(g_fmod->config->dim_hotkey);
-        const bool dim_down = is_key_pressed(dim_vk);
-        if (dim_down && !g_prev_dim_key)
-        {
-            g_fmod->toggle_dim();
-        }
-        g_prev_dim_key = dim_down;
+            const bool focused = is_game_window_focused();
+            g_game_focused_atomic.store(focused, std::memory_order_relaxed);
 
-        // Camera & window tracking ONLY while game is actively focused and unpaused
-        if (!is_current_process_focused() || g_fmod->is_game_paused()) return;
-
-        const auto& dsp = g_fmod->config->dsp;
-
-        // 1. MP-safe Camera View Tracking (supports top-row 0..9 AND Numpad 0..9):
-        //    '1' = Interior Cabin (muffled unless window open)
-        //    '2' = Chase Rear, '3' = Top, '4' = Roof, '5' = Lean-Out Left,
-        //    '6' = Bumper Front, '7' = Wheel Side, '8' = Cinematic, '0' = Free, '9' = Next Camera Cycle
-        if (dsp.camera_tracking && !is_modifier_held())
-        {
-            for (int digit = 0; digit <= 8; ++digit)
+            if (g_fmod != nullptr)
             {
-                const bool down = is_key_pressed('0' + digit) || is_key_pressed(VK_NUMPAD0 + digit);
-                if (down && !g_prev_cam_keys[digit])
+                const auto snap = g_fmod->get_input_bindings_snapshot();
+
+                // 1. Global Mute & Quiet Mode hotkeys (work regardless of focus)
+                const bool mute_down = is_key_pressed(snap.mute_vk);
+                const bool mute_edge = (mute_down && !prev_mute);
+                prev_mute = mute_down;
+
+                const bool dim_down = is_key_pressed(snap.dim_vk);
+                const bool dim_edge = (dim_down && !prev_dim);
+                prev_dim = dim_down;
+
+                bool cam_edge = false;
+                int cam_target = 1;
+                bool cam_cycle_edge = false;
+                bool win_toggle_edge = false;
+                bool l_open = false, l_close = false, r_open = false, r_close = false;
+
+                // 2. Camera & window keys ONLY while ETS2/ATS is actively focused and unpaused
+                // Only ignore Alt (VK_MENU) so Alt+Tab never fires keys, while Shift/Ctrl driving never blocks!
+                const bool allow_game_keys = focused && !g_game_paused_atomic.load(std::memory_order_relaxed) &&
+                                             !is_key_pressed(VK_MENU);
+
+                if (allow_game_keys)
                 {
-                    g_fmod->set_camera_mode(digit);
+                    if (snap.camera_tracking)
+                    {
+                        for (int digit = 0; digit <= 8; ++digit)
+                        {
+                            const bool down =
+                                (snap.cam_vks[digit] > 0 && is_key_pressed(snap.cam_vks[digit])) ||
+                                is_key_pressed('0' + digit) ||
+                                is_key_pressed(VK_NUMPAD0 + digit);
+                            if (down && !prev_cam[digit])
+                            {
+                                cam_edge = true;
+                                cam_target = digit;
+                            }
+                            prev_cam[digit] = down;
+                        }
+                        const bool next_down =
+                            (snap.cam_vks[9] > 0 && is_key_pressed(snap.cam_vks[9])) ||
+                            is_key_pressed('9') ||
+                            is_key_pressed(VK_NUMPAD9);
+                        if (next_down && !prev_cam[9])
+                        {
+                            cam_cycle_edge = true;
+                        }
+                        prev_cam[9] = next_down;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < 10; ++i) prev_cam[i] = false;
+                    }
+
+                    const bool tog_down = is_key_pressed(snap.win_toggle_vk);
+                    win_toggle_edge = (tog_down && !prev_win_toggle);
+                    prev_win_toggle = tog_down;
+
+                    l_open = is_key_pressed(snap.win_l_open_vk);
+                    l_close = is_key_pressed(snap.win_l_close_vk);
+                    r_open = is_key_pressed(snap.win_r_open_vk);
+                    r_close = is_key_pressed(snap.win_r_close_vk);
                 }
-                g_prev_cam_keys[digit] = down;
-            }
-            const bool next_cam_down = is_key_pressed('9') || is_key_pressed(VK_NUMPAD9);
-            if (next_cam_down && !g_prev_cam_keys[9])
-            {
-                g_fmod->cycle_camera_mode();
-            }
-            g_prev_cam_keys[9] = next_cam_down;
-        }
-
-        // 2. Single-button Window Toggle key (instant smooth ~0.25s morph between closed cab & open window)
-        const int w_tog = common::parse_virtual_key(dsp.window_toggle_key);
-        const bool w_tog_down = is_key_pressed(w_tog);
-        if (w_tog_down && !g_prev_win_toggle_key)
-        {
-            g_fmod->toggle_windows_open();
-        }
-        g_prev_win_toggle_key = w_tog_down;
-
-        // 3. Window open/close hold keys (mirrors ETS2/ATS controls.sii automatically even if config is empty!)
-        const int wl_open = common::parse_virtual_key(g_fmod->get_effective_window_key(0));
-        const int wl_close = common::parse_virtual_key(g_fmod->get_effective_window_key(1));
-        const int wr_open = common::parse_virtual_key(g_fmod->get_effective_window_key(2));
-        const int wr_close = common::parse_virtual_key(g_fmod->get_effective_window_key(3));
-
-        if (wl_open || wl_close || wr_open || wr_close)
-        {
-            float wl = g_fmod->get_window_left();
-            float wr = g_fmod->get_window_right();
-            constexpr float win_speed = 1.15f; // Snappy ~0.85s full travel matching ETS2/ATS window speed
-            bool moving = false;
-
-            if (is_key_pressed(wl_open)) { wl += win_speed * dt; moving = true; }
-            if (is_key_pressed(wl_close)) { wl -= win_speed * dt; moving = true; }
-            if (is_key_pressed(wr_open)) { wr += win_speed * dt; moving = true; }
-            if (is_key_pressed(wr_close)) { wr -= win_speed * dt; moving = true; }
-
-            if (moving)
-            {
-                g_fmod->set_window_positions(wl, wr);
-                if (!g_prev_win_moving)
+                else
                 {
-                    g_fmod->set_global_parameter("window_stop", 0.0f);
-                    g_fmod->set_slot_state("window_move", true, true);
+                    prev_win_toggle = false;
+                    for (int i = 0; i < 10; ++i) prev_cam[i] = false;
+                }
+
+                {
+                    std::lock_guard<std::mutex> lk(g_input_mutex);
+
+                    if (mute_edge) g_input_state.toggle_mute_pending = true;
+                    if (dim_edge) g_input_state.toggle_dim_pending = true;
+
+                    if (cam_edge)
+                    {
+                        g_input_state.cam_pending = true;
+                        g_input_state.pending_cam_mode = cam_target;
+                        g_input_state.direct_activity = true;
+                    }
+                    if (cam_cycle_edge)
+                    {
+                        g_input_state.cam_cycle_pending = true;
+                        g_input_state.direct_activity = true;
+                    }
+
+                    if (win_toggle_edge)
+                    {
+                        const float cur_open = std::max(g_input_state.wnd_left, g_input_state.wnd_right);
+                        g_input_state.toggle_target = (cur_open >= 0.5f) ? 0.0f : 1.0f;
+                        g_input_state.has_toggle_target = true;
+                        g_input_state.direct_activity = true;
+                    }
+
+                    // Smooth real-ETS2 window roll (~1.67s full travel when holding, ~1.33s on toggle glide)
+                    constexpr float hold_speed = 0.60f;
+                    constexpr float toggle_speed = 0.75f;
+                    const float prev_l = g_input_state.wnd_left;
+                    const float prev_r = g_input_state.wnd_right;
+                    const bool holding = (l_open || l_close || r_open || r_close);
+
+                    if (holding)
+                    {
+                        g_input_state.has_toggle_target = false;
+                        if (l_open) g_input_state.wnd_left = std::min(1.0f, g_input_state.wnd_left + hold_speed * dt);
+                        if (l_close) g_input_state.wnd_left = std::max(0.0f, g_input_state.wnd_left - hold_speed * dt);
+                        if (r_open) g_input_state.wnd_right = std::min(1.0f, g_input_state.wnd_right + hold_speed * dt);
+                        if (r_close) g_input_state.wnd_right = std::max(0.0f, g_input_state.wnd_right - hold_speed * dt);
+                    }
+                    else if (g_input_state.has_toggle_target)
+                    {
+                        const float tgt = g_input_state.toggle_target;
+                        const float step = toggle_speed * dt;
+                        auto approach = [&](float& val) {
+                            if (val < tgt) val = std::min(tgt, val + step);
+                            else if (val > tgt) val = std::max(tgt, val - step);
+                        };
+                        approach(g_input_state.wnd_left);
+                        approach(g_input_state.wnd_right);
+                        if (std::fabs(g_input_state.wnd_left - tgt) < 0.001f &&
+                            std::fabs(g_input_state.wnd_right - tgt) < 0.001f)
+                        {
+                            g_input_state.wnd_left = tgt;
+                            g_input_state.wnd_right = tgt;
+                            g_input_state.has_toggle_target = false;
+                        }
+                    }
+
+                    const bool moved = (std::fabs(g_input_state.wnd_left - prev_l) > 0.0002f ||
+                                        std::fabs(g_input_state.wnd_right - prev_r) > 0.0002f);
+                    g_input_state.win_moving = holding || g_input_state.has_toggle_target;
+                    if (moved)
+                    {
+                        g_input_state.win_dirty = true;
+                        g_input_state.direct_activity = true;
+                    }
                 }
             }
-            else if (g_prev_win_moving)
-            {
-                g_fmod->set_global_parameter("window_stop", 1.0f);
-                g_fmod->set_slot_state("window_move", false);
-                g_fmod->set_slot_state("window_click", true, false);
-            }
-            g_prev_win_moving = moving;
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
+    }
+
+    void apply_polled_input()
+    {
+        if (g_fmod == nullptr) return;
+
+        bool do_mute = false;
+        bool do_dim = false;
+        bool do_cam = false;
+        int cam_mode = 1;
+        bool do_cam_cycle = false;
+        bool win_dirty = false;
+        float wl = 0.0f;
+        float wr = 0.0f;
+        bool win_moving = false;
+        bool direct_act = false;
+
+        {
+            std::lock_guard<std::mutex> lk(g_input_mutex);
+            do_mute = g_input_state.toggle_mute_pending;
+            do_dim = g_input_state.toggle_dim_pending;
+            do_cam = g_input_state.cam_pending;
+            cam_mode = g_input_state.pending_cam_mode;
+            do_cam_cycle = g_input_state.cam_cycle_pending;
+            win_dirty = g_input_state.win_dirty;
+            wl = g_input_state.wnd_left;
+            wr = g_input_state.wnd_right;
+            win_moving = g_input_state.win_moving;
+            direct_act = g_input_state.direct_activity;
+
+            g_input_state.toggle_mute_pending = false;
+            g_input_state.toggle_dim_pending = false;
+            g_input_state.cam_pending = false;
+            g_input_state.cam_cycle_pending = false;
+            g_input_state.win_dirty = false;
+            g_input_state.direct_activity = false;
+
+            // Keep input thread window cache synced if fallback live_input.json changed it while idle
+            if (!win_dirty && !win_moving)
+            {
+                g_input_state.wnd_left = g_fmod->get_window_left();
+                g_input_state.wnd_right = g_fmod->get_window_right();
+            }
+        }
+
+        if (direct_act) g_fmod->mark_direct_input_activity();
+        if (do_mute) g_fmod->toggle_mute();
+        if (do_dim) g_fmod->toggle_dim();
+        if (do_cam) g_fmod->set_camera_mode(cam_mode);
+        if (do_cam_cycle) g_fmod->cycle_camera_mode();
+
+        if (win_dirty)
+        {
+            g_fmod->set_window_positions(wl, wr);
+        }
+
+        if (win_moving && !g_prev_win_moving_sfx)
+        {
+            g_fmod->set_global_parameter("window_stop", 0.0f);
+            g_fmod->set_slot_state("window_move", true, true);
+        }
+        else if (!win_moving && g_prev_win_moving_sfx)
+        {
+            g_fmod->set_global_parameter("window_stop", 1.0f);
+            g_fmod->set_slot_state("window_move", false);
+            g_fmod->set_slot_state("window_click", true, false);
+        }
+        g_prev_win_moving_sfx = win_moving;
     }
 }
 
@@ -173,9 +339,11 @@ SCSAPI_VOID telemetry_pause(const scs_event_t event, const void* const event_inf
 {
     (void)event_info;
     (void)context;
+    const bool paused = (event == SCS_TELEMETRY_EVENT_paused);
+    g_game_paused_atomic.store(paused, std::memory_order_relaxed);
     if (g_fmod != nullptr)
     {
-        g_fmod->set_game_paused(event == SCS_TELEMETRY_EVENT_paused);
+        g_fmod->set_game_paused(paused);
     }
 }
 
@@ -261,9 +429,9 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     g_last_frame_time = now;
     g_has_frame_time = true;
 
-    // 1. Window focus, hotkeys & live head rotation (SCS heading is [0..1) CCW turns, pitch is [-0.25..+0.25] turns)
-    g_fmod->set_window_focused(is_current_process_focused());
-    process_hotkeys_and_windows(dt);
+    // 1. Window focus, 60 Hz polled hotkeys/windows/cameras & live head rotation
+    g_fmod->set_window_focused(g_game_focused_atomic.load(std::memory_order_relaxed));
+    apply_polled_input();
 
     float h_turns = g_telemetry.head_offset.orientation.heading;
     if (h_turns > 0.5f) h_turns -= 1.0f;
@@ -554,12 +722,23 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     }
 
     register_telemetry_channels();
+
+    // Start dedicated 60 Hz WinAPI Global Key Listener thread (100% MP-safe)
+    g_input_running.store(true, std::memory_order_relaxed);
+    g_input_thread = std::thread(input_listener_thread_func);
+
     g_scs_log(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Plugin loaded successfully!");
     return SCS_RESULT_ok;
 }
 
 SCSAPI_VOID scs_telemetry_shutdown(void)
 {
+    g_input_running.store(false, std::memory_order_relaxed);
+    if (g_input_thread.joinable())
+    {
+        g_input_thread.join();
+    }
+
     if (g_fmod != nullptr)
     {
         delete g_fmod;

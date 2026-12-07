@@ -8,7 +8,7 @@ import os
 import customtkinter as ctk
 
 from manager.core.config_sync import DEFAULT_PLUGIN_CONFIG
-from manager.core.game_sound_replacer import detect_window_keys_from_profiles
+from manager.core.game_sound_replacer import detect_controls_from_profiles
 from manager.ui import palette as P
 
 # Hardware Windows Virtual-Key code mapping (works on Russian, English, or ANY keyboard layout — never produces '??'!)
@@ -640,22 +640,46 @@ class TuningTab(ctk.CTkScrollableFrame):
         self._schedule_save()
 
     def _on_detect_window_keys(self) -> None:
-        found = detect_window_keys_from_profiles(self.app.active_game)
-        if not found:
+        win_keys, cam_keys, src_path = detect_controls_from_profiles(self.app.active_game)
+        if not win_keys and not cam_keys:
             self._win_keys_hint.configure(
-                text=f"controls.sii ({self.app.active_game}): не найдено — задайте клавиши вручную выше.",
+                text=f"controls.sii ({self.app.active_game}): не найдено в Documents / steam_profiles / Steam Cloud — задайте клавиши вручную.",
                 text_color=P.STATUS_ORANGE,
             )
             return
         dsp = self.app.plugin_config.setdefault("dsp", {})
-        dsp.update(found)
+        if win_keys:
+            dsp.update(win_keys)
+        if cam_keys:
+            dsp["camera_keys"] = cam_keys
         self.app.save_plugin_config_now()
         self.load_from_config()
-        summary = ", ".join(f"{v}" for v in found.values())
-        self._win_keys_hint.configure(
-            text=f"✓ {self.app.active_game} controls.sii: {summary}",
-            text_color=P.STATUS_GREEN,
-        )
+
+        src_label = ""
+        if src_path is not None:
+            parts_low = [p.lower() for p in src_path.parts]
+            if "userdata" in parts_low:
+                src_label = "Steam Cloud"
+            elif "steam_profiles" in parts_low:
+                src_label = "steam_profiles"
+            else:
+                src_label = "profiles"
+        src_note = f" [{src_label}]" if src_label else ""
+        if win_keys:
+            win_summary = ", ".join(f"{v}" for v in win_keys.values())
+            cam_note = f" + камеры ({len(cam_keys)})" if cam_keys else ""
+            self._win_keys_hint.configure(
+                text=f"✓ {self.app.active_game} controls.sii{src_note}: окна {win_summary}{cam_note}",
+                text_color=P.STATUS_GREEN,
+            )
+        else:
+            self._win_keys_hint.configure(
+                text=(
+                    f"✓ {self.app.active_game} controls.sii{src_note}: камеры ({len(cam_keys)}), "
+                    "но клавиши окон не назначены в игре — задайте их в ETS2 или кнопками выше."
+                ),
+                text_color=P.STATUS_ORANGE,
+            )
 
     def _schedule_save(self) -> None:
         # Fast 80ms debounce -> instant live updates in ETS2/ATS (C++ polls every 150ms!)

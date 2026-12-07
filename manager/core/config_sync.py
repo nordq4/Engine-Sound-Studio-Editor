@@ -61,6 +61,7 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
         "window_left_close_key": "",
         "window_right_open_key": "",
         "window_right_close_key": "",
+        "camera_keys": {},
     },
     "default_banks": [],
     "truck_profiles": {},

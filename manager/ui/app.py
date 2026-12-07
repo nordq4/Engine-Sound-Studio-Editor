@@ -22,7 +22,8 @@ from manager.core.config_sync import (
     save_plugin_config,
     trigger_bank_reload,
 )
-from manager.core.game_sound_replacer import detect_window_keys_from_profiles
+from manager.core.game_sound_replacer import detect_controls_from_profiles
+from manager.core.global_key_listener import GlobalKeyListener
 from manager.core.i18n import I18nManager
 from manager.core.paths import get_assets_dir, has_admin_key
 from manager.core.process_monitor import GameProcessMonitor
@@ -126,6 +127,10 @@ class TSSoundStudioApp(_BaseWindow):
         )
         self.monitor.start()
 
+        self.key_listener = GlobalKeyListener()
+        self.key_listener.update_config(self.plugin_config.get("dsp", {}), self.get_active_plugin_data_dir())
+        self.key_listener.start()
+
         self.protocol("WM_DELETE_WINDOW", self._on_close_requested)
 
         # Async fetch remote catalog / partner links & optional update check
@@ -142,7 +147,10 @@ class TSSoundStudioApp(_BaseWindow):
         return get_plugin_data_dir(gpath)
 
     def save_plugin_config_now(self) -> None:
-        save_plugin_config(self.get_active_plugin_data_dir(), self.plugin_config)
+        plugin_dir = self.get_active_plugin_data_dir()
+        save_plugin_config(plugin_dir, self.plugin_config)
+        if hasattr(self, "key_listener"):
+            self.key_listener.update_config(self.plugin_config.get("dsp", {}), plugin_dir)
 
     # ------------------------------------------------------------------ UI Build
     def _build_layout(self) -> None:
@@ -551,22 +559,34 @@ class TSSoundStudioApp(_BaseWindow):
         self.reload_active_game_state()
 
     def _auto_fill_window_keys_if_empty(self) -> None:
-        """Auto-read ETS2/ATS controls.sii window keys if none are bound yet so window muffling works out of the box."""
+        """Auto-read ETS2/ATS controls.sii window & camera keys so window muffling works out of the box."""
         dsp = self.plugin_config.setdefault("dsp", {})
-        if dsp.get("window_left_open_key") or dsp.get("window_left_close_key") or dsp.get("window_toggle_key"):
+        need_win = not (
+            dsp.get("window_left_open_key") or dsp.get("window_left_close_key") or dsp.get("window_toggle_key")
+        )
+        need_cam = not dsp.get("camera_keys")
+        if not need_win and not need_cam:
             return
         try:
-            found = detect_window_keys_from_profiles(self.active_game)
-            if found:
-                dsp.update(found)
+            win_keys, cam_keys, _src = detect_controls_from_profiles(self.active_game)
+            changed = False
+            if need_win and win_keys:
+                dsp.update(win_keys)
+                changed = True
+            if need_cam and cam_keys:
+                dsp["camera_keys"] = cam_keys
+                changed = True
+            if changed:
                 self.save_plugin_config_now()
         except Exception as exc:
-            logger.debug("Auto-detect window keys skipped: %s", exc)
+            logger.debug("Auto-detect controls.sii skipped: %s", exc)
 
     def reload_active_game_state(self) -> None:
         plugin_dir = self.get_active_plugin_data_dir()
         self.plugin_config = load_plugin_config(plugin_dir)
         self._auto_fill_window_keys_if_empty()
+        if hasattr(self, "key_listener"):
+            self.key_listener.update_config(self.plugin_config.get("dsp", {}), plugin_dir)
         self.runtime_status = read_runtime_status(plugin_dir)
         self.refresh_audio_devices()
         self.refresh_top_controls()
@@ -685,6 +705,8 @@ class TSSoundStudioApp(_BaseWindow):
                     self.refresh_audio_devices()
                 if "tuning" in self._tabs:
                     self._tabs["tuning"].update_live_acoustics(rt)
+                if hasattr(self, "key_listener"):
+                    self.key_listener.sync_from_runtime(rt)
         self.refresh_sidebar_status()
 
     # ------------------------------------------------------------------ Admin Menu & Remote Refresh
@@ -819,6 +841,8 @@ class TSSoundStudioApp(_BaseWindow):
         self.focus_force()
 
     def quit_app(self) -> None:
+        if hasattr(self, "key_listener"):
+            self.key_listener.stop()
         self.monitor.stop()
         self.tray.stop()
         try:

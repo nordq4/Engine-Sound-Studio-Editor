@@ -452,6 +452,117 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
 
+    def test_controls_sii_steam_profiles_and_real_mix_names(self) -> None:
+        import os
+        from manager.core.game_sound_replacer import detect_controls_from_profiles
+
+        with tempfile.TemporaryDirectory() as td:
+            docs_root = Path(td)
+            # Older local profile with legacy keys
+            old_prof = docs_root / "profiles" / "414243"
+            old_prof.mkdir(parents=True)
+            old_ctrl = old_prof / "controls.sii"
+            old_ctrl.write_text(
+                'config_lines[10]: "mix window_l_op `keyboard.o?0 | semantical.window_l_op?0`"\n'
+                'config_lines[11]: "mix window_l_cl `keyboard.p?0 | semantical.window_l_cl?0`"\n',
+                encoding="utf-8",
+            )
+            os.utime(old_ctrl, (1_700_000_000, 1_700_000_000))
+
+            # Newer Steam Cloud-synced steam_profiles entry WITHOUT config_local.cfg!
+            new_prof = docs_root / "steam_profiles" / "50524F"
+            new_prof.mkdir(parents=True)
+            new_ctrl = new_prof / "controls.sii"
+            new_ctrl.write_text(
+                'config_lines[250]: "mix window_l_op `keyboard.u?0 | semantical.window_l_op?0`"\n'
+                'config_lines[251]: "mix window_l_cl `keyboard.j?0 | semantical.window_l_cl?0`"\n'
+                'config_lines[252]: "mix window_r_op `keyboard.lshift?0 & keyboard.k?0 | semantical.window_r_op?0`"\n'
+                'config_lines[253]: "mix window_r_cl `keyboard.slash?0 | semantical.window_r_cl?0`"\n'
+                'config_lines[310]: "mix cam1 `keyboard.key1?0 | semantical.cam1?0`"\n'
+                'config_lines[311]: "mix cam2 `keyboard.key2?0 | semantical.cam2?0`"\n'
+                'config_lines[312]: "mix cam5 `keyboard.f5?0 | semantical.cam5?0`"\n'
+                'config_lines[313]: "mix camcycle `keyboard.key9?0 | semantical.camcycle?0`"\n',
+                encoding="utf-8",
+            )
+            os.utime(new_ctrl, (1_800_000_000, 1_800_000_000))
+
+            win_keys, cam_keys, src = detect_controls_from_profiles("ETS2", custom_docs_dir=docs_root)
+            self.assertEqual(src, new_ctrl)
+            self.assertEqual(win_keys["window_left_open_key"], "U")
+            self.assertEqual(win_keys["window_left_close_key"], "J")
+            self.assertEqual(win_keys["window_right_open_key"], "K")
+            self.assertEqual(win_keys["window_right_close_key"], "/")
+            self.assertEqual(cam_keys["1"], "1")
+            self.assertEqual(cam_keys["2"], "2")
+            self.assertEqual(cam_keys["5"], "F5")
+            self.assertEqual(cam_keys["cycle"], "9")
+
+    def test_global_key_listener_smooth_window_animation_and_camera_priority(self) -> None:
+        from manager.core.global_key_listener import (
+            VK_MENU,
+            AcousticsInputState,
+            KeyBindings,
+            parse_vk_code,
+        )
+
+        dsp_cfg = {
+            "enabled": True,
+            "camera_tracking": True,
+            "window_left_open_key": "U",
+            "window_left_close_key": "J",
+            "window_toggle_key": "T",
+            "camera_keys": {"1": "1", "2": "2", "5": "F5", "cycle": "9"},
+        }
+        bindings = KeyBindings.from_dsp_config(dsp_cfg)
+        state = AcousticsInputState()
+
+        vk_u = parse_vk_code("U")
+        vk_j = parse_vk_code("J")
+        vk_t = parse_vk_code("T")
+        vk_1 = parse_vk_code("1")
+        vk_f5 = parse_vk_code("F5")
+
+        # 1. Hold Open (U) for 0.5s -> ~0.30 partial window open (smooth ~1.67s full travel)
+        pressed: set[int] = {vk_u}
+        for _ in range(10):
+            state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertAlmostEqual(state.window_open_amount, 0.30, places=2)
+        self.assertAlmostEqual(state.effective_openness, 0.30, places=2)
+
+        # 2. Switch to exterior camera (#5 via custom F5 bind) -> exterior priority overrides muffling to 1.0!
+        pressed = {vk_f5}
+        state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertEqual(state.camera_mode, 5)
+        self.assertTrue(state.camera_outside)
+        self.assertAlmostEqual(state.effective_openness, 1.0, places=3)
+
+        # 3. Alt+1 should NOT switch camera (Alt+Tab guard)
+        pressed = {VK_MENU, vk_1}
+        state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertEqual(state.camera_mode, 5)
+
+        # 4. Return to Cabin #1 -> exact remembered partial window state (0.30) is restored!
+        pressed = {vk_1}
+        state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertEqual(state.camera_mode, 1)
+        self.assertFalse(state.camera_outside)
+        self.assertAlmostEqual(state.effective_openness, 0.30, places=2)
+
+        # 5. Hold Close (J) for 1.0s -> smoothly closes back to 0.0
+        pressed = {vk_j}
+        for _ in range(20):
+            state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertAlmostEqual(state.window_open_amount, 0.0, places=3)
+
+        # 6. Single-key Toggle (T) smoothly glides from 0.0 -> 1.0
+        pressed = {vk_t}
+        state.step(0.05, bindings, lambda vk: vk in pressed)
+        pressed = set()
+        for _ in range(30):
+            state.step(0.05, bindings, lambda vk: vk in pressed)
+        self.assertAlmostEqual(state.window_open_amount, 1.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()
+
