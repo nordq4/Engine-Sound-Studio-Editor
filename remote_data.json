@@ -172,35 +172,25 @@
     }
   ],
   "launcher": {
-    "title": "Официальный мультиплеер-лаунчер",
-    "title_en": "Official Multiplayer-Safe Audio Utility",
-    "subtitle": "Полная совместимость с LMMP и SCS Конвоями",
-    "subtitle_en": "Full compatibility with LMMP & SCS Convoys",
-    "description": "TS-Sound-Studio работает исключительно через официальный SCS Telemetry SDK — без вмешательства в память игры и без DirectX-оверлеев. Безопасно используйте любимые звуки двигателей и кабины в мультиплеере и конвоях.",
-    "description_en": "TS-Sound-Studio works strictly via the official SCS Telemetry SDK — no memory reading/writing and no DirectX overlays. Safely enjoy custom engine and cabin sounds in multiplayer and convoys.",
-    "download_label": "Скачать последний релиз",
-    "download_label_en": "Download Latest Release",
-    "download_url": "https://github.com/nordq4/Engine-Sound-Studio-Editor/releases/latest",
-    "badges": ["SCS Telemetry SDK", "MP Safe", "ETS2 + ATS", "LMMP / Convoy Ready"],
-    "links": [
-      {"label": "GitHub", "url": "https://github.com/nordq4/Engine-Sound-Studio-Editor"},
-      {"label": "Discord", "url": "https://discord.gg/"},
-      {"label": "Telegram", "url": "https://t.me/"}
-    ]
+    "title": "LMMP и мультиплеер",
+    "title_en": "LMMP & Multiplayer",
+    "subtitle": "Совместимость с LMMP и SCS Конвоями",
+    "subtitle_en": "Compatible with LMMP & SCS Convoys",
+    "description": "Используйте кастомные FMOD-звуки двигателей, выхлопа и турбины в ETS2 и ATS вместе с LMMP и SCS Конвоями. Ссылки на лаунчер и сообщество добавляются автором в админ-меню (Ctrl+Shift+A).",
+    "description_en": "Enjoy custom FMOD engine, exhaust, and turbo sounds in ETS2 and ATS alongside LMMP and SCS Convoys. Launcher and community links are configured via Admin Menu (Ctrl+Shift+A).",
+    "download_label": "",
+    "download_label_en": "",
+    "download_url": "",
+    "badges": ["LMMP Ready", "SCS Convoy", "ETS2 + ATS", "FMOD Studio"],
+    "links": []
   },
   "donate": {
     "title": "Поддержать развитие TS-Sound-Studio",
     "title_en": "Support TS-Sound-Studio Development",
-    "description": "TS-Sound-Studio — полностью бесплатный проект с открытым исходным кодом под лицензией MIT. Здесь нет подписок, скрытых ограничений или навязчивой рекламы. Если утилита сделала ваши рейсы в ETS2 и ATS приятнее — вы можете добровольно поддержать автора.",
+    "description": "TS-Sound-Studio — полностью бесплатный проект с открытым исходным кодом под лицензией MIT. Если утилита сделала ваши рейсы в ETS2 и ATS приятнее — вы можете добровольно поддержать автора.",
     "description_en": "TS-Sound-Studio is a 100% free open-source MIT project with no subscriptions, paywalls, or ads. If it made your ETS2 and ATS drives more enjoyable, you can voluntarily support development.",
-    "platforms": [
-      {"label": "DonationAlerts", "url": "https://www.donationalerts.com/"},
-      {"label": "Boosty", "url": "https://boosty.to/"},
-      {"label": "Ko-fi", "url": "https://ko-fi.com/"}
-    ],
-    "requisites": [
-      {"label": "USDT (TRC-20)", "value": "Not configured — edit via Admin Menu (Ctrl+Shift+A)"}
-    ]
+    "platforms": [],
+    "requisites": []
   },
   "default_tuning": {
     "revision": 2,

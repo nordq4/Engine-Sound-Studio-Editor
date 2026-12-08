@@ -33,6 +33,8 @@ namespace
     bool g_is_air_warning_playing = false;
     bool g_was_braking = false;
     float g_turbo_pressure = 0.0f;
+    float g_engine_stop_timer = 0.0f;
+    bool g_engine_events_stopped = true;
 
     // Read-only ETS2/ATS sound_library_t memory reader (window_pos, interior_camera, is_camera_inside, cabin_out)
     scs_game_memory g_game_memory;
@@ -243,6 +245,8 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     // Engine start/stop transitions
     if (engine_running && !g_was_engine_running)
     {
+        g_engine_stop_timer = 0.0f;
+        g_engine_events_stopped = false;
         g_fmod->set_slot_parameter("engine", "play", 1.0f);
         g_fmod->set_slot_parameter("exhaust", "play", 1.0f);
         g_fmod->set_slot_parameter("turbo", "play", 1.0f);
@@ -252,16 +256,39 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     }
     else if (!engine_running && g_was_engine_running)
     {
+        g_engine_stop_timer = 0.0f;
         g_fmod->set_slot_parameter("engine", "play", 0.0f);
         g_fmod->set_slot_parameter("exhaust", "play", 0.0f);
         g_fmod->set_slot_parameter("turbo", "play", 0.0f);
     }
     g_was_engine_running = engine_running;
 
-    // Electric ignition key clicks
+    // After engine shut-down tail completes (~1.5s at 0 RPM), explicitly stop engine/exhaust/turbo
+    // so non-standard mod banks never keep humming in the background or after СТО/service!
+    if (!engine_running && !g_engine_events_stopped && g_telemetry.rpm < 20.0f)
+    {
+        g_engine_stop_timer += dt;
+        if (g_engine_stop_timer >= 1.5f)
+        {
+            g_fmod->set_slot_state("engine", false);
+            g_fmod->set_slot_state("exhaust", false);
+            g_fmod->set_slot_state("turbo", false);
+            g_engine_events_stopped = true;
+        }
+    }
+
+    // Electric ignition key clicks (and stop any warning/electronic loops immediately when ignition turns off)
     if (g_telemetry.electric_enabled != g_was_electric_on)
     {
         g_fmod->set_slot_state(g_telemetry.electric_enabled ? "keys_start" : "keys_stop", true);
+        if (!g_telemetry.electric_enabled)
+        {
+            g_fmod->set_slot_state("air_warning", false);
+            g_fmod->set_slot_state("warning_generic", false);
+            g_fmod->set_slot_state("reverse", false);
+            g_is_air_warning_playing = false;
+            g_is_reverse_playing = false;
+        }
         g_was_electric_on = g_telemetry.electric_enabled;
     }
 

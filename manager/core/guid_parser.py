@@ -386,7 +386,9 @@ def summarize_bank_scope(info: BankGuidInfo, t: Callable[..., str] | None = None
 def compute_stock_flags_for_banks(bank_infos: list[BankGuidInfo]) -> dict[str, bool]:
     """Compute ETS2/ATS stock-sound replacement flags strictly from the currently enabled banks.
 
-    Returns all False if bank_infos is empty (so original game sounds are restored).
+    Only mutes stock engine/exhaust/turbo (engine_group) when an active engine bank is loaded.
+    Original cabin interior, effects, road/tire noise, environment, and navigation sounds are NEVER blocked automatically.
+    Returns all False if bank_infos is empty (so original game sounds are transparently restored).
     """
     flags = {
         "engine_group": False,
@@ -395,13 +397,6 @@ def compute_stock_flags_for_banks(bank_infos: list[BankGuidInfo]) -> dict[str, b
         "navigation": False,
     }
     for info in bank_infos:
-        cats = info.categories
-        if "engine" in cats:
+        if "engine" in info.categories:
             flags["engine_group"] = True
-        if cats.intersection({"interior", "brakes", "warnings", "horn"}):
-            flags["interior"] = True
-        if "environment" in cats:
-            flags["environment"] = True
-        if "navigation" in cats:
-            flags["navigation"] = True
     return flags

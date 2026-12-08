@@ -87,6 +87,13 @@ class fmod_manager
     shared_acoustics_writer shared_acoustics_;
     shared_control_reader shared_control_;
 
+    // Instant pause/СТО/Alt+Tab silence guard (ETS2 stops calling telemetry_tick while paused or in Service/Menu!)
+    mutable std::recursive_mutex fmod_mutex_;
+    std::atomic<bool> audio_hard_paused_{false};
+    std::atomic<bool> watchdog_stop_{false};
+    std::atomic<int64_t> last_tick_ms_{0};
+    std::thread pause_watchdog_;
+
     // Current truck identity (from SCS_TELEMETRY_EVENT_configuration)
     std::string current_truck_id_;
     std::string current_truck_brand_id_;
@@ -108,6 +115,12 @@ class fmod_manager
     bool status_dirty_ = true;
 
     // Internal helpers
+    static int64_t steady_now_ms();
+    static bool is_process_window_focused();
+    void apply_pause_silence_locked(bool paused);
+    void start_pause_watchdog();
+    void stop_pause_watchdog();
+    void watchdog_loop();
     void refresh_audio_drivers();
     void apply_audio_device();
     void register_standard_scs_buses();

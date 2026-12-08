@@ -218,12 +218,17 @@ class BanksTab(ctk.CTkFrame):
             self._btn_open_dir.pack(side="left", padx=6, pady=9)
             self._profile_bar.pack(fill="x", pady=(0, 8), after=self._toolbar)
             self._btn_pick_docs.pack(side="right", padx=(6, 0))
+            for key in ("interior", "environment", "navigation"):
+                if not self._stock_switches[key].winfo_manager():
+                    self._stock_switches[key].pack(side="left", padx=(0, 14))
         else:
             self._btn_workshop.pack_forget()
             self._btn_open_dir.pack_forget()
             self._profile_bar.pack_forget()
             self._btn_pick_docs.pack_forget()
             self._lbl_pro_hint.pack(side="right", padx=(6, 4), pady=9)
+            for key in ("interior", "environment", "navigation"):
+                self._stock_switches[key].pack_forget()
 
         self.refresh_banks()
 
@@ -241,7 +246,20 @@ class BanksTab(ctk.CTkFrame):
         self._drop_hint_lbl.configure(text=self._t("drop_hint"))
 
         self._lbl_stock_title.configure(text=self._t("stock_replace_title"))
-        self._lbl_stock_desc.configure(text=self._t("stock_auto_desc"))
+        if self.app.i18n.language == "ru":
+            self._lbl_stock_desc.configure(
+                text=(
+                    "Глушатся только оригинальные Двигатель, Выхлоп и Турбина — салон, эффекты, окружение и навигация игры "
+                    "не трогаются. При выключении банков оригинальные звуки возвращаются точно на место."
+                )
+            )
+        else:
+            self._lbl_stock_desc.configure(
+                text=(
+                    "Only stock Engine, Exhaust & Turbo are muted — original cabin, effects, ambient & navigation sounds "
+                    "remain untouched. Disabling banks restores original game sounds transparently."
+                )
+            )
         self._stock_switches["engine_group"].configure(text=self._t("cat_engine_group"))
         self._stock_switches["interior"].configure(text=self._t("cat_interior_fx"))
         self._stock_switches["environment"].configure(text=self._t("cat_environment"))

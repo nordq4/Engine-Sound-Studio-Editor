@@ -63,21 +63,33 @@ class DonateTab(ctk.CTkScrollableFrame):
 
         for w in self._platforms_box.winfo_children():
             w.destroy()
-        for plat in dd.get("platforms", []):
-            url = plat.get("url", "")
-            lbl = plat.get("label", "Support")
-            ctk.CTkButton(
-                self._platforms_box,
-                text=f"💙  {lbl}",
-                height=38,
-                width=165,
-                font=ctk.CTkFont(size=13, weight="bold"),
-                command=lambda u=url: u and webbrowser.open(u),
-            ).pack(side="left", padx=(0, 10), pady=4)
+        valid_platforms = [
+            p for p in dd.get("platforms", [])
+            if isinstance(p, dict) and str(p.get("url", "")).strip()
+        ]
+        if valid_platforms:
+            if not self._platforms_box.winfo_manager():
+                self._platforms_box.pack(fill="x", padx=20, pady=(0, 16))
+            for plat in valid_platforms:
+                url = str(plat.get("url", "")).strip()
+                lbl = str(plat.get("label", "")).strip() or "Support"
+                ctk.CTkButton(
+                    self._platforms_box,
+                    text=f"💙  {lbl}",
+                    height=38,
+                    width=165,
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                    command=lambda u=url: u and webbrowser.open(u),
+                ).pack(side="left", padx=(0, 10), pady=4)
+        else:
+            self._platforms_box.pack_forget()
 
         for w in self._reqs_box.winfo_children():
             w.destroy()
-        reqs = dd.get("requisites", [])
+        reqs = [
+            r for r in dd.get("requisites", [])
+            if isinstance(r, dict) and str(r.get("value", "")).strip()
+        ]
         if not reqs:
             self._reqs_card.pack_forget()
             return

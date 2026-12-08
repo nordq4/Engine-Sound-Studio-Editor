@@ -176,7 +176,7 @@ class TestGameSoundReplacer(unittest.TestCase):
 
             res = apply_stock_sound_replacement(
                 "ETS2",
-                {"engine_group": True, "interior": False, "environment": True, "navigation": False},
+                {"engine_group": True, "interior": False, "environment": False, "navigation": False},
                 custom_docs_dir=docs,
             )
             self.assertEqual(res.profiles_updated, 1)
@@ -187,20 +187,25 @@ class TestGameSoundReplacer(unittest.TestCase):
             self.assertIn('uset s_truck_exhaust_mute "1"', modified)
             self.assertIn('uset s_truck_turbo_volume "0"', modified)
             self.assertIn('uset s_truck_turbo_mute "1"', modified)
-            self.assertIn('uset s_ambient_volume "0"', modified)
-            self.assertIn('uset s_ambient_mute "1"', modified)
+            # Unselected categories must remain 100% untouched (never muted or injected!)
+            self.assertIn('uset s_ambient_volume "0.5"', modified)
+            self.assertIn('uset s_ambient_mute "0"', modified)
             self.assertIn('uset s_interior_volume "0.9"', modified)
             self.assertIn('uset s_interior_mute "0"', modified)
-            self.assertTrue((prof / "config_local.cfg.ts_sound_studio.bak").exists())
+            self.assertNotIn("s_truck_effects_mute", modified)
+            self.assertNotIn("s_world_mute", modified)
+            self.assertTrue((prof / "config_local.cfg.ts_sound_studio.json").exists())
 
-            restored = restore_stock_sounds("ETS2", custom_docs_dir=docs)
+            # Calling apply with all False OR restore_stock_sounds must restore config_local.cfg byte-for-byte!
+            restored = apply_stock_sound_replacement(
+                "ETS2",
+                {"engine_group": False, "interior": False, "environment": False, "navigation": False},
+                custom_docs_dir=docs,
+            )
             self.assertEqual(restored.profiles_updated, 1)
             after_restore = cfg.read_text(encoding="utf-8")
-            self.assertIn('uset s_truck_engine_volume "0.75"', after_restore)
-            self.assertIn('uset s_truck_engine_mute "0"', after_restore)
-            self.assertIn('uset s_ambient_volume "0.5"', after_restore)
-            self.assertIn('uset s_ambient_mute "0"', after_restore)
-            self.assertFalse((prof / "config_local.cfg.ts_sound_studio.bak").exists())
+            self.assertEqual(after_restore, original)
+            self.assertFalse((prof / "config_local.cfg.ts_sound_studio.json").exists())
 
 
 class TestSteamWorkshopScanner(unittest.TestCase):
@@ -322,14 +327,19 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         self.assertIn("Air Brake", scope)
         self.assertIn("Сигнал", scope)
 
-        # Stock flag mapping: empty -> all False; fx-only -> interior True, engine_group False
+        # Stock flag mapping: only engine_group is auto-muted; interior/effects/env/nav are NEVER auto-blocked!
         self.assertEqual(
             compute_stock_flags_for_banks([]),
             {"engine_group": False, "interior": False, "environment": False, "navigation": False},
         )
         self.assertEqual(
             compute_stock_flags_for_banks([fx_info]),
-            {"engine_group": False, "interior": True, "environment": False, "navigation": False},
+            {"engine_group": False, "interior": False, "environment": False, "navigation": False},
+        )
+        eng_info = parse_guids_text("scania_v8", "{aaaaaaaa-1111-1111-1111-111111111111} event:/engine/engine\n")
+        self.assertEqual(
+            compute_stock_flags_for_banks([eng_info, fx_info]),
+            {"engine_group": True, "interior": False, "environment": False, "navigation": False},
         )
 
     def test_max2712_slavjerry_kriechbaum_real_guids_autodetection(self) -> None:

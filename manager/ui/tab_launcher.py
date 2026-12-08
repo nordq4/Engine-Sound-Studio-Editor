@@ -117,23 +117,33 @@ class LauncherTab(ctk.CTkScrollableFrame):
     def render_remote_data(self) -> None:
         ld = self.app.remote_service.data.get("launcher", {})
         use_en = self.app.i18n.language not in ("ru", "uk", "be", "kk")
-        title = (ld.get("title_en") or ld.get("title", "Official Utility")) if use_en else ld.get("title", "Официальный лаунчер")
+        title = (ld.get("title_en") or ld.get("title", "LMMP & Multiplayer")) if use_en else ld.get("title", "LMMP и мультиплеер")
         sub = (ld.get("subtitle_en") or ld.get("subtitle", "")) if use_en else ld.get("subtitle", "")
         desc = (ld.get("description_en") or ld.get("description", "")) if use_en else ld.get("description", "")
-        dl_lbl = (ld.get("download_label_en") or ld.get("download_label", "Download Latest Release")) if use_en else ld.get("download_label", "Скачать последний релиз")
+        dl_lbl = (ld.get("download_label_en") or ld.get("download_label", "")) if use_en else ld.get("download_label", "")
+        dl_url = str(ld.get("download_url", "") or "").strip()
 
         self._hero_title.configure(text=title)
         self._hero_sub.configure(text=sub)
         self._hero_desc.configure(text=desc)
-        self._btn_download_launcher.configure(text=f"⬇  {dl_lbl}")
-        self._launcher_url = ld.get("download_url", f"https://github.com/{GITHUB_REPO}/releases/latest")
+        self._launcher_url = dl_url
+
+        if dl_url:
+            btn_text = dl_lbl or ("Download" if use_en else "Перейти / Скачать")
+            self._btn_download_launcher.configure(text=f"⬇  {btn_text}")
+            if not self._btn_download_launcher.winfo_manager():
+                self._btn_download_launcher.pack(anchor="w", padx=20, pady=(0, 20))
+        else:
+            self._btn_download_launcher.pack_forget()
 
         for w in self._badges_row.winfo_children():
             w.destroy()
         for badge in ld.get("badges", []):
+            if not str(badge).strip():
+                continue
             ctk.CTkLabel(
                 self._badges_row,
-                text=badge,
+                text=str(badge).strip(),
                 font=ctk.CTkFont(size=11, weight="bold"),
                 fg_color=P.BG_INPUT,
                 text_color=P.ACCENT_BRIGHT,
@@ -144,18 +154,27 @@ class LauncherTab(ctk.CTkScrollableFrame):
 
         for w in self._links_box.winfo_children():
             w.destroy()
-        for link in ld.get("links", []):
-            url = link.get("url", "")
-            lbl = link.get("label", url)
-            ctk.CTkButton(
-                self._links_box,
-                text=f"🔗  {lbl}",
-                fg_color=P.BG_INPUT,
-                hover_color=P.BG_HOVER,
-                text_color=P.TEXT_PRIMARY,
-                height=34,
-                command=lambda u=url: u and webbrowser.open(u),
-            ).pack(side="left", padx=(0, 8), pady=4)
+        valid_links = [
+            link for link in ld.get("links", [])
+            if isinstance(link, dict) and str(link.get("url", "")).strip()
+        ]
+        if valid_links:
+            if not self._links_card.winfo_manager():
+                self._links_card.pack(fill="x", pady=(0, 12), after=self._hero)
+            for link in valid_links:
+                url = str(link.get("url", "")).strip()
+                lbl = str(link.get("label", "")).strip() or url
+                ctk.CTkButton(
+                    self._links_box,
+                    text=f"🔗  {lbl}",
+                    fg_color=P.BG_INPUT,
+                    hover_color=P.BG_HOVER,
+                    text_color=P.TEXT_PRIMARY,
+                    height=34,
+                    command=lambda u=url: u and webbrowser.open(u),
+                ).pack(side="left", padx=(0, 8), pady=4)
+        else:
+            self._links_card.pack_forget()
 
     def _open_launcher_url(self) -> None:
         if getattr(self, "_launcher_url", ""):

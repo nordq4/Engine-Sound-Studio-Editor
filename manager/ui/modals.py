@@ -256,7 +256,7 @@ class AdminMenuModal(ctk.CTkToplevel):
 
         self._tab_tuning = tabs.add("Тюнинг по умолчанию")
         self._tab_cat = tabs.add("Каталог модов")
-        self._tab_launcher = tabs.add("Лаунчер и ссылки")
+        self._tab_launcher = tabs.add("ЛММП / Лаунчер и ссылки")
         self._tab_donate = tabs.add("Поддержка / Донат")
 
         self._build_tuning_defaults_editor()
@@ -358,12 +358,13 @@ class AdminMenuModal(ctk.CTkToplevel):
             "brand": self._cat_brand.get(),
             "tags": tags or ["Двигатель"],
             "description": self._cat_desc.get("1.0", "end").strip(),
-            "download_url": self._cat_url.get().strip() or "https://github.com/nordq4/Engine-Sound-Studio-Editor",
+            "download_url": self._cat_url.get().strip(),
             "extract_guide": self._cat_guide.get("1.0", "end").strip()
             or "Скачайте архив и перетащите .scs/.zip прямо в окно утилиты.",
         }
         self._data.setdefault("catalog", []).append(item)
         self._cat_title.delete(0, "end")
+        self._cat_url.delete(0, "end")
         self._cat_desc.delete("1.0", "end")
         self._cat_guide.delete("1.0", "end")
         self._render_catalog_list()
@@ -374,33 +375,59 @@ class AdminMenuModal(ctk.CTkToplevel):
             items.pop(idx)
             self._render_catalog_list()
 
-    # ---- Subtab 2: Launcher & Partners ----
+    # ---- Subtab 2: LMMP / Launcher & Custom Links ----
     def _build_launcher_editor(self) -> None:
         scroll = ctk.CTkScrollableFrame(self._tab_launcher, fg_color=P.BG_MAIN)
         scroll.pack(fill="both", expand=True, padx=8, pady=8)
         ld = self._data.get("launcher", {})
 
-        self._l_title = ctk.CTkEntry(scroll)
+        ctk.CTkLabel(
+            scroll,
+            text=(
+                "Настройка вкладки «ЛММП / Лаунчер»: вставьте свои ссылки вручную (пустые URL автоматически скрывают кнопку/блок)."
+            ),
+            text_color=P.TEXT_MUTED,
+            anchor="w",
+            wraplength=760,
+            justify="left",
+        ).pack(fill="x", padx=10, pady=(6, 4))
+
+        self._l_title = ctk.CTkEntry(scroll, placeholder_text="LMMP и мультиплеер")
         self._l_title.insert(0, ld.get("title", ""))
-        self._l_sub = ctk.CTkEntry(scroll)
+        self._l_title_en = ctk.CTkEntry(scroll, placeholder_text="LMMP & Multiplayer (EN)")
+        self._l_title_en.insert(0, ld.get("title_en", ""))
+        self._l_sub = ctk.CTkEntry(scroll, placeholder_text="Подзаголовок (RU)")
         self._l_sub.insert(0, ld.get("subtitle", ""))
-        self._l_btn = ctk.CTkEntry(scroll)
-        self._l_btn.insert(0, ld.get("download_label", "Скачать официальный лаунчер"))
-        self._l_url = ctk.CTkEntry(scroll)
+        self._l_sub_en = ctk.CTkEntry(scroll, placeholder_text="Subtitle (EN)")
+        self._l_sub_en.insert(0, ld.get("subtitle_en", ""))
+        self._l_badges = ctk.CTkEntry(scroll, placeholder_text="LMMP Ready, SCS Convoy, ETS2 + ATS")
+        self._l_badges.insert(0, ", ".join(str(b) for b in ld.get("badges", [])))
+        self._l_btn = ctk.CTkEntry(scroll, placeholder_text="Например: Скачать лаунчер LMMP")
+        self._l_btn.insert(0, ld.get("download_label", ""))
+        self._l_btn_en = ctk.CTkEntry(scroll, placeholder_text="Download Launcher (EN)")
+        self._l_btn_en.insert(0, ld.get("download_label_en", ""))
+        self._l_url = ctk.CTkEntry(scroll, placeholder_text="Вставьте свою ссылку (пусто = кнопка скрыта)")
         self._l_url.insert(0, ld.get("download_url", ""))
-        self._l_desc = ctk.CTkTextbox(scroll, height=80)
+        self._l_desc = ctk.CTkTextbox(scroll, height=70)
         self._l_desc.insert("1.0", ld.get("description", ""))
-        self._l_links = ctk.CTkTextbox(scroll, height=120)
-        links_lines = [f"{x.get('label', '')} | {x.get('url', '')}" for x in ld.get("links", [])]
+        self._l_desc_en = ctk.CTkTextbox(scroll, height=60)
+        self._l_desc_en.insert("1.0", ld.get("description_en", ""))
+        self._l_links = ctk.CTkTextbox(scroll, height=110)
+        links_lines = [f"{x.get('label', '')} | {x.get('url', '')}" for x in ld.get("links", []) if x.get("url")]
         self._l_links.insert("1.0", "\n".join(links_lines))
 
         for lbl, w in [
-            ("Заголовок блока:", self._l_title),
-            ("Подзаголовок:", self._l_sub),
-            ("Текст главной кнопки:", self._l_btn),
-            ("URL главной кнопки:", self._l_url),
-            ("Описание:", self._l_desc),
-            ("Дополнительные ссылки (по одной на строку: Название | https://...):", self._l_links),
+            ("Заголовок блока (RU):", self._l_title),
+            ("Заголовок блока (EN):", self._l_title_en),
+            ("Подзаголовок (RU):", self._l_sub),
+            ("Подзаголовок (EN):", self._l_sub_en),
+            ("Бейджи (через запятую):", self._l_badges),
+            ("Текст главной кнопки (RU):", self._l_btn),
+            ("Текст главной кнопки (EN):", self._l_btn_en),
+            ("URL главной кнопки (вставьте свою ссылку):", self._l_url),
+            ("Описание (RU):", self._l_desc),
+            ("Описание (EN):", self._l_desc_en),
+            ("Ваши ссылки (по одной на строку: Название | https://..., пусто = блок скрыт):", self._l_links),
         ]:
             ctk.CTkLabel(scroll, text=lbl, anchor="w").pack(anchor="w", padx=10, pady=(6, 2))
             w.pack(fill="x", padx=10, pady=(0, 4))
@@ -411,24 +438,41 @@ class AdminMenuModal(ctk.CTkToplevel):
         scroll.pack(fill="both", expand=True, padx=8, pady=8)
         dd = self._data.get("donate", {})
 
-        self._d_title = ctk.CTkEntry(scroll)
+        ctk.CTkLabel(
+            scroll,
+            text=(
+                "Добавьте свои ссылки на площадки и реквизиты (пустые списки автоматически скрываются на вкладке)."
+            ),
+            text_color=P.TEXT_MUTED,
+            anchor="w",
+            wraplength=760,
+            justify="left",
+        ).pack(fill="x", padx=10, pady=(6, 4))
+
+        self._d_title = ctk.CTkEntry(scroll, placeholder_text="Заголовок (RU)")
         self._d_title.insert(0, dd.get("title", ""))
-        self._d_desc = ctk.CTkTextbox(scroll, height=90)
+        self._d_title_en = ctk.CTkEntry(scroll, placeholder_text="Title (EN)")
+        self._d_title_en.insert(0, dd.get("title_en", ""))
+        self._d_desc = ctk.CTkTextbox(scroll, height=75)
         self._d_desc.insert("1.0", dd.get("description", ""))
+        self._d_desc_en = ctk.CTkTextbox(scroll, height=65)
+        self._d_desc_en.insert("1.0", dd.get("description_en", ""))
         self._d_platforms = ctk.CTkTextbox(scroll, height=100)
         self._d_platforms.insert(
-            "1.0", "\n".join(f"{x.get('label', '')} | {x.get('url', '')}" for x in dd.get("platforms", []))
+            "1.0", "\n".join(f"{x.get('label', '')} | {x.get('url', '')}" for x in dd.get("platforms", []) if x.get("url"))
         )
         self._d_reqs = ctk.CTkTextbox(scroll, height=90)
         self._d_reqs.insert(
-            "1.0", "\n".join(f"{x.get('label', '')} | {x.get('value', '')}" for x in dd.get("requisites", []))
+            "1.0", "\n".join(f"{x.get('label', '')} | {x.get('value', '')}" for x in dd.get("requisites", []) if x.get("value"))
         )
 
         for lbl, w in [
-            ("Заголовок благодарности:", self._d_title),
-            ("Текст страницы:", self._d_desc),
-            ("Площадки поддержки (Название | https://...):", self._d_platforms),
-            ("Реквизиты для копирования (Название | Значение):", self._d_reqs),
+            ("Заголовок благодарности (RU):", self._d_title),
+            ("Заголовок благодарности (EN):", self._d_title_en),
+            ("Текст страницы (RU):", self._d_desc),
+            ("Текст страницы (EN):", self._d_desc_en),
+            ("Площадки поддержки (по одной на строку: Название | https://...):", self._d_platforms),
+            ("Реквизиты для копирования (по одной на строку: Название | Значение):", self._d_reqs),
         ]:
             ctk.CTkLabel(scroll, text=lbl, anchor="w").pack(anchor="w", padx=10, pady=(6, 2))
             w.pack(fill="x", padx=10, pady=(0, 4))
@@ -501,18 +545,25 @@ class AdminMenuModal(ctk.CTkToplevel):
             self._status_lbl.configure(text=f"Ошибка JSON в «Тюнинг по умолчанию»: {exc}", text_color=P.STATUS_ORANGE)
             return
 
+        badges = [b.strip() for b in self._l_badges.get().split(",") if b.strip()]
         self._data["launcher"] = {
             "title": self._l_title.get().strip(),
+            "title_en": self._l_title_en.get().strip(),
             "subtitle": self._l_sub.get().strip(),
+            "subtitle_en": self._l_sub_en.get().strip(),
             "description": self._l_desc.get("1.0", "end").strip(),
+            "description_en": self._l_desc_en.get("1.0", "end").strip(),
             "download_label": self._l_btn.get().strip(),
+            "download_label_en": self._l_btn_en.get().strip(),
             "download_url": self._l_url.get().strip(),
-            "badges": self._data.get("launcher", {}).get("badges", ["SCS Telemetry SDK", "MP Safe", "ETS2 + ATS"]),
+            "badges": badges,
             "links": self._parse_pipe_lines(self._l_links.get("1.0", "end"), "url"),
         }
         self._data["donate"] = {
             "title": self._d_title.get().strip(),
+            "title_en": self._d_title_en.get().strip(),
             "description": self._d_desc.get("1.0", "end").strip(),
+            "description_en": self._d_desc_en.get("1.0", "end").strip(),
             "platforms": self._parse_pipe_lines(self._d_platforms.get("1.0", "end"), "url"),
             "requisites": self._parse_pipe_lines(self._d_reqs.get("1.0", "end"), "value"),
         }

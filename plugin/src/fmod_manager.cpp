@@ -82,6 +82,8 @@ fmod_manager::fmod_manager(const scs_log_t scs_log, const std::string& game_id)
 
 fmod_manager::~fmod_manager()
 {
+    stop_pause_watchdog();
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
     publish_shared_acoustics(false);
     shared_acoustics_.close();
     shared_control_.close();
@@ -867,6 +869,7 @@ bool fmod_manager::init()
     last_status_write_ = last_reload_check_;
     publish_shared_acoustics(true);
     write_runtime_status(true);
+    start_pause_watchdog();
 
     return true;
 }
@@ -1435,21 +1438,141 @@ void fmod_manager::update_master_gain(const float dt)
     }
 }
 
+int64_t fmod_manager::steady_now_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+bool fmod_manager::is_process_window_focused()
+{
+    const HWND fg = GetForegroundWindow();
+    if (fg == nullptr) return false;
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    return fg_pid == GetCurrentProcessId();
+}
+
+void fmod_manager::apply_pause_silence_locked(const bool paused)
+{
+    if (audio_hard_paused_.load(std::memory_order_acquire) == paused) return;
+    audio_hard_paused_.store(paused, std::memory_order_release);
+
+    if (paused)
+    {
+        focus_fade_gain_ = 0.0f;
+        set_bus_volume("", 0.0f);
+        pause_bus("", true);
+        if (master_channel_group_ != nullptr)
+        {
+            master_channel_group_->setVolume(0.0f);
+            master_channel_group_->setPaused(true);
+        }
+    }
+    else
+    {
+        // Resume paused buses cleanly with zero initial gain so update_master_gain() fades in click-free (~180ms)
+        focus_fade_gain_ = 0.0f;
+        pause_bus("", false);
+        if (master_channel_group_ != nullptr)
+        {
+            master_channel_group_->setPaused(false);
+            master_channel_group_->setVolume(runtime_muted_ ? 0.0f : 1.0f);
+        }
+    }
+
+    if (system_ != nullptr)
+    {
+        system_->update();
+    }
+    if (core_system_ != nullptr)
+    {
+        core_system_->update();
+    }
+}
+
+void fmod_manager::start_pause_watchdog()
+{
+    if (pause_watchdog_.joinable()) return;
+    watchdog_stop_.store(false, std::memory_order_release);
+    pause_watchdog_ = std::thread(&fmod_manager::watchdog_loop, this);
+}
+
+void fmod_manager::stop_pause_watchdog()
+{
+    watchdog_stop_.store(true, std::memory_order_release);
+    if (pause_watchdog_.joinable())
+    {
+        pause_watchdog_.join();
+    }
+}
+
+void fmod_manager::watchdog_loop()
+{
+    while (!watchdog_stop_.load(std::memory_order_acquire))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (watchdog_stop_.load(std::memory_order_acquire)) break;
+
+        const int64_t last_ms = last_tick_ms_.load(std::memory_order_acquire);
+        const bool tick_stalled = (last_ms > 0) && ((steady_now_ms() - last_ms) > 150);
+        const bool unfocused = !is_process_window_focused();
+
+        std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+        const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
+        const bool should_hard_pause = game_paused_ || tick_stalled || (auto_mute && unfocused);
+
+        if (should_hard_pause)
+        {
+            apply_pause_silence_locked(true);
+        }
+        else if (!tick_stalled && !game_paused_ && !(auto_mute && unfocused))
+        {
+            apply_pause_silence_locked(false);
+        }
+    }
+}
+
 void fmod_manager::set_game_paused(const bool paused)
 {
-    if (game_paused_ != paused)
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    const bool changed = (game_paused_ != paused);
+    game_paused_ = paused;
+    if (changed)
     {
-        game_paused_ = paused;
         status_dirty_ = true;
+    }
+
+    // ETS2 stops firing telemetry_tick immediately on Escape, Service (СТО), Map, Garage, or Dealer!
+    // We MUST pause & flush FMOD right here inside telemetry_pause so engine & electronics stop at 0 ms.
+    if (paused)
+    {
+        apply_pause_silence_locked(true);
+    }
+    else
+    {
+        last_tick_ms_.store(steady_now_ms(), std::memory_order_release);
+        const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
+        if (!(auto_mute && !window_focused_))
+        {
+            apply_pause_silence_locked(false);
+        }
     }
 }
 
 void fmod_manager::set_window_focused(const bool focused)
 {
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
     if (window_focused_ != focused)
     {
         window_focused_ = focused;
         status_dirty_ = true;
+    }
+    const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
+    if (auto_mute && !focused)
+    {
+        apply_pause_silence_locked(true);
     }
 }
 
@@ -1920,6 +2043,20 @@ void fmod_manager::update_telemetry_cache(const float rpm, const float load, con
 
 void fmod_manager::tick(const float dt, const bool engine_running)
 {
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    last_tick_ms_.store(steady_now_ms(), std::memory_order_release);
+
+    const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
+    const bool should_pause = game_paused_ || (auto_mute && !window_focused_);
+    if (should_pause)
+    {
+        apply_pause_silence_locked(true);
+    }
+    else if (audio_hard_paused_.load(std::memory_order_acquire))
+    {
+        apply_pause_silence_locked(false);
+    }
+
     const bool engine_just_started = engine_running && !engine_running_active_;
     engine_running_active_ = engine_running;
     poll_live_control_shm();

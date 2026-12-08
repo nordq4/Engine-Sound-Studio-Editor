@@ -247,6 +247,11 @@ def _set_cvar_in_text(text: str, cvar: str, value: str) -> str:
     return f'{text}{sep}uset {cvar} "{value}"\n'
 
 
+def _remove_cvar_from_text(text: str, cvar: str) -> str:
+    pattern = re.compile(rf'^uset\s+{re.escape(cvar)}\s+"[^"]*"[^\n]*\n?', re.MULTILINE)
+    return pattern.sub("", text)
+
+
 def _read_cvar_map(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for m in re.finditer(r'^uset\s+([a-zA-Z0-9_]+)\s+"([^"]*)"', text, re.MULTILINE):
@@ -254,12 +259,75 @@ def _read_cvar_map(text: str) -> dict[str, str]:
     return out
 
 
+JSON_BACKUP_SUFFIX = ".ts_sound_studio.json"
+
+
+def _load_surgical_backup(cfg: Path) -> dict[str, dict[str, object]]:
+    """Load exact saved original cvar records from JSON sidecar (or migrate legacy .bak)."""
+    import json
+
+    jpath = cfg.with_name(cfg.name + JSON_BACKUP_SUFFIX)
+    if jpath.exists():
+        try:
+            raw = json.loads(jpath.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("cvars"), dict):
+                return raw["cvars"]
+        except Exception as exc:
+            logger.warning("Failed reading %s: %s", jpath, exc)
+
+    # Migrate legacy full-file .ts_sound_studio.bak if present
+    legacy = cfg.with_name(cfg.name + BACKUP_SUFFIX)
+    if legacy.exists():
+        try:
+            lmap = _read_cvar_map(legacy.read_text(encoding="utf-8", errors="ignore"))
+            migrated: dict[str, dict[str, object]] = {}
+            for cat_key in CATEGORY_VOLUME_CVARS:
+                for cvar in CATEGORY_VOLUME_CVARS[cat_key] + CATEGORY_MUTE_CVARS.get(cat_key, []):
+                    if cvar in lmap:
+                        migrated[cvar] = {"existed": True, "value": lmap[cvar]}
+            return migrated
+        except OSError:
+            pass
+    return {}
+
+
+def _save_surgical_backup(cfg: Path, saved_cvars: dict[str, dict[str, object]]) -> None:
+    import json
+
+    jpath = cfg.with_name(cfg.name + JSON_BACKUP_SUFFIX)
+    if saved_cvars:
+        jpath.write_text(json.dumps({"cvars": saved_cvars}, indent=2, ensure_ascii=False), encoding="utf-8")
+    else:
+        jpath.unlink(missing_ok=True)
+        cfg.with_name(cfg.name + BACKUP_SUFFIX).unlink(missing_ok=True)
+
+
+def _restore_single_cvar(text: str, cvar: str, record: dict[str, object], is_mute: bool) -> str:
+    existed = bool(record.get("existed", True))
+    val = str(record.get("value", "0" if is_mute else "0.5"))
+    if not existed:
+        return _remove_cvar_from_text(text, cvar)
+    # Guard against corrupt backup that saved an already-muted zero state
+    if is_mute and val == "1":
+        val = "0"
+    elif (not is_mute) and val in ("0", "0.0", "0.00"):
+        val = "0.5"
+    return _set_cvar_in_text(text, cvar, val)
+
+
 def apply_stock_sound_replacement(
     game: str,
     category_flags: dict[str, bool],
     custom_docs_dir: Path | None = None,
 ) -> ReplaceResult:
-    """Safely mute selected stock game sound categories (both *_volume and *_mute) in config_local.cfg."""
+    """Surgically mute ONLY selected stock sound categories (default: engine/exhaust/turbo only).
+
+    Unselected categories are NEVER modified (and if previously muted by TS-Sound-Studio, are cleanly restored
+    to their exact original values). When all flags are False, delegates directly to restore_stock_sounds().
+    """
+    if not any(bool(category_flags.get(k, False)) for k in CATEGORY_VOLUME_CVARS):
+        return restore_stock_sounds(game, custom_docs_dir=custom_docs_dir)
+
     configs = find_profile_config_files(game, custom_docs_dir=custom_docs_dir)
     if not configs:
         return ReplaceResult(
@@ -273,31 +341,46 @@ def apply_stock_sound_replacement(
 
     updated = 0
     for cfg in configs:
-        backup = cfg.with_name(cfg.name + BACKUP_SUFFIX)
         try:
-            if not backup.exists():
-                shutil.copy2(cfg, backup)
-
-            backup_cvars = _read_cvar_map(backup.read_text(encoding="utf-8", errors="ignore"))
+            saved_cvars = _load_surgical_backup(cfg)
             text = cfg.read_text(encoding="utf-8", errors="ignore")
+            cur_cvars = _read_cvar_map(text)
 
             for cat_key, vol_cvars in CATEGORY_VOLUME_CVARS.items():
                 should_mute = bool(category_flags.get(cat_key, False))
                 mute_cvars = CATEGORY_MUTE_CVARS.get(cat_key, [])
 
-                for cvar in vol_cvars:
-                    if should_mute:
+                if should_mute:
+                    for cvar in vol_cvars:
+                        if cvar not in saved_cvars:
+                            existed = cvar in cur_cvars
+                            orig_val = cur_cvars.get(cvar, "0.5")
+                            if existed and orig_val in ("0", "0.0", "0.00"):
+                                orig_val = "0.5"
+                            saved_cvars[cvar] = {"existed": existed, "value": orig_val}
                         text = _set_cvar_in_text(text, cvar, "0")
-                    elif cvar in backup_cvars:
-                        text = _set_cvar_in_text(text, cvar, backup_cvars[cvar])
 
-                for mcvar in mute_cvars:
-                    if should_mute:
+                    for mcvar in mute_cvars:
+                        if mcvar not in saved_cvars:
+                            existed = mcvar in cur_cvars
+                            orig_val = cur_cvars.get(mcvar, "0")
+                            if existed and orig_val == "1":
+                                orig_val = "0"
+                            saved_cvars[mcvar] = {"existed": existed, "value": orig_val}
                         text = _set_cvar_in_text(text, mcvar, "1")
-                    else:
-                        text = _set_cvar_in_text(text, mcvar, backup_cvars.get(mcvar, "0"))
+                else:
+                    # NEVER touch unselected categories unless WE previously muted them — if so, restore cleanly!
+                    for cvar in vol_cvars:
+                        if cvar in saved_cvars:
+                            text = _restore_single_cvar(text, cvar, saved_cvars.pop(cvar), is_mute=False)
+                    for mcvar in mute_cvars:
+                        if mcvar in saved_cvars:
+                            text = _restore_single_cvar(text, mcvar, saved_cvars.pop(mcvar), is_mute=True)
 
             cfg.write_text(text, encoding="utf-8")
+            _save_surgical_backup(cfg, saved_cvars)
+            # Clean up legacy .bak after migrating to surgical JSON backup
+            cfg.with_name(cfg.name + BACKUP_SUFFIX).unlink(missing_ok=True)
             updated += 1
         except OSError as exc:
             logger.error("Failed updating %s: %s", cfg, exc)
@@ -308,13 +391,13 @@ def apply_stock_sound_replacement(
             "Закройте игру и нажмите «Применить» ещё раз (иначе ETS2/ATS перезапишет config_local.cfg при выходе)."
         )
     else:
-        msg = f"✓ Обновлено профилей {game}: {updated}/{len(configs)} (volume=0 + mute=1, бэкап сохранён)."
+        msg = f"✓ Замена применена ({updated}/{len(configs)}): глушатся только выбранные каналы, остальные звуки не тронуты."
 
     return ReplaceResult(updated, len(configs), msg, game_running=is_game_running)
 
 
 def restore_stock_sounds(game: str, custom_docs_dir: Path | None = None) -> ReplaceResult:
-    """Restore original config_local.cfg values (both *_volume and *_mute) from backup."""
+    """Transparently restore original config_local.cfg values (exact values & remove any lines we added)."""
     configs = find_profile_config_files(game, custom_docs_dir=custom_docs_dir)
     if not configs:
         return ReplaceResult(0, 0, f"Профили {game} не найдены.")
@@ -324,36 +407,48 @@ def restore_stock_sounds(game: str, custom_docs_dir: Path | None = None) -> Repl
 
     restored = 0
     for cfg in configs:
-        backup = cfg.with_name(cfg.name + BACKUP_SUFFIX)
-        if not backup.exists():
-            continue
+        jpath = cfg.with_name(cfg.name + JSON_BACKUP_SUFFIX)
+        legacy = cfg.with_name(cfg.name + BACKUP_SUFFIX)
         try:
-            backup_cvars = _read_cvar_map(backup.read_text(encoding="utf-8", errors="ignore"))
+            saved_cvars = _load_surgical_backup(cfg)
             text = cfg.read_text(encoding="utf-8", errors="ignore")
+            cur_cvars = _read_cvar_map(text)
+            changed = False
 
-            for vol_cvars in CATEGORY_VOLUME_CVARS.values():
-                for cvar in vol_cvars:
-                    text = _set_cvar_in_text(text, cvar, backup_cvars.get(cvar, "0.5"))
+            if saved_cvars:
+                all_mute_cvars = {m for lst in CATEGORY_MUTE_CVARS.values() for m in lst}
+                for cvar, rec in saved_cvars.items():
+                    text = _restore_single_cvar(text, cvar, rec, is_mute=(cvar in all_mute_cvars))
+                changed = True
+            else:
+                # Self-heal: if engine/exhaust/turbo (or legacy interior) were left muted at 0 + mute=1 without backup
+                for cat_key in ("engine_group", "interior"):
+                    v_list = CATEGORY_VOLUME_CVARS[cat_key]
+                    m_list = CATEGORY_MUTE_CVARS[cat_key]
+                    for v_cvar, m_cvar in zip(v_list, m_list):
+                        if cur_cvars.get(m_cvar) == "1" and cur_cvars.get(v_cvar) in ("0", "0.0", "0.00"):
+                            text = _set_cvar_in_text(text, v_cvar, "0.5")
+                            text = _set_cvar_in_text(text, m_cvar, "0")
+                            changed = True
 
-            for mute_cvars in CATEGORY_MUTE_CVARS.values():
-                for mcvar in mute_cvars:
-                    text = _set_cvar_in_text(text, mcvar, backup_cvars.get(mcvar, "0"))
-
-            cfg.write_text(text, encoding="utf-8")
-            backup.unlink(missing_ok=True)
-            restored += 1
+            if changed:
+                cfg.write_text(text, encoding="utf-8")
+                restored += 1
+            jpath.unlink(missing_ok=True)
+            legacy.unlink(missing_ok=True)
         except OSError as exc:
             logger.error("Failed restoring %s: %s", cfg, exc)
 
     if restored == 0:
-        return ReplaceResult(0, len(configs), "Резервные копии не найдены — стандартные звуки уже активны.")
+        return ReplaceResult(0, len(configs), "Оригинальные звуки игры уже активны (ничего не заблокировано).")
 
     if is_game_running:
-        msg = f"⚠️ Восстановлено {restored} профил(ей), но игра запущена — закройте игру и нажмите снова."
+        msg = f"⚠️ Восстановлено {restored} профил(ей), но игра запущена — закройте игру и повторите."
     else:
-        msg = f"✓ Восстановлены стандартные звуки для {restored} профил(ей)."
+        msg = f"✓ Оригинальные звуки полностью возвращены на место ({restored} профил.)."
 
     return ReplaceResult(restored, len(configs), msg, game_running=is_game_running)
+
 
 
 
