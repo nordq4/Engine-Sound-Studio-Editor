@@ -33,13 +33,22 @@ namespace
     bool g_is_air_warning_playing = false;
     bool g_was_braking = false;
     float g_turbo_pressure = 0.0f;
+    float g_last_running_rpm = 600.0f;
+    float g_shutdown_rpm = 0.0f;
+    float g_engine_run_time = 0.0f;
     float g_engine_stop_timer = 0.0f;
+    float g_post_stop_timer = 0.0f;
     bool g_engine_events_stopped = true;
+
+    // SCS frame_start paused_simulation_time freeze detector (catches Escape/СТО/Map/Garage/Dealer even if EVENT_paused is missed)
+    scs_timestamp_t g_prev_paused_sim_time = 0;
+    bool g_has_prev_sim_time = false;
+    int g_sim_freeze_frames = 0;
 
     // Read-only ETS2/ATS sound_library_t memory reader (window_pos, interior_camera, is_camera_inside, cabin_out)
     scs_game_memory g_game_memory;
 
-    // Global Mute/Dim hotkey edge tracking only (window & camera states come directly from ETS2 memory + head_offset!)
+    // Global Mute/Dim hotkey edge tracking only (window & camera states come directly from ETS2 FMOD Hook + memory + head_offset!)
     bool g_prev_mute_key = false;
     bool g_prev_dim_key = false;
 
@@ -63,7 +72,8 @@ namespace
 
     bool should_engine_brake_sound_play()
     {
-        return g_telemetry.engine_brake &&
+        return g_telemetry.engine_enabled &&
+               g_telemetry.engine_brake &&
                g_telemetry.effective_throttle < 0.05f &&
                g_telemetry.gear != 0 &&
                g_telemetry.effective_clutch < 0.05f;
@@ -97,8 +107,46 @@ SCSAPI_VOID telemetry_pause(const scs_event_t event, const void* const event_inf
     (void)context;
     if (g_fmod != nullptr)
     {
-        g_fmod->set_game_paused(event == SCS_TELEMETRY_EVENT_paused);
+        const bool paused = (event == SCS_TELEMETRY_EVENT_paused);
+        if (!paused)
+        {
+            g_sim_freeze_frames = 0;
+        }
+        g_fmod->set_game_paused(paused);
     }
+}
+
+SCSAPI_VOID telemetry_frame_start(const scs_event_t event, const void* const event_info, scs_context_t context)
+{
+    (void)event;
+    (void)context;
+    if (g_fmod == nullptr || event_info == nullptr) return;
+
+    const auto* info = static_cast<const scs_telemetry_frame_start_t*>(event_info);
+    if ((info->flags & SCS_TELEMETRY_FRAME_START_FLAG_timer_restart) != 0u)
+    {
+        g_has_prev_sim_time = false;
+        g_sim_freeze_frames = 0;
+    }
+
+    if (g_has_prev_sim_time)
+    {
+        if (info->paused_simulation_time == g_prev_paused_sim_time)
+        {
+            if (g_sim_freeze_frames < 10) ++g_sim_freeze_frames;
+            if (g_sim_freeze_frames >= 3)
+            {
+                g_fmod->set_sim_time_paused(true);
+            }
+        }
+        else
+        {
+            g_sim_freeze_frames = 0;
+            g_fmod->set_sim_time_paused(false);
+        }
+    }
+    g_prev_paused_sim_time = info->paused_simulation_time;
+    g_has_prev_sim_time = true;
 }
 
 SCSAPI_VOID telemetry_configuration(const scs_event_t event, const void* const event_info, scs_context_t context)
@@ -196,20 +244,24 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
     g_last_frame_time = now;
     g_has_frame_time = true;
 
-    // 1. Focus, global Mute/Dim hotkeys, patch-independent FMOD Hook (primary), memory fallback & head_offset lean-out
+    // 1. Focus, global Mute/Dim hotkeys, patch-independent FMOD Hook (also carries game_audio_paused)
     g_fmod->set_window_focused(is_game_window_focused());
     process_global_hotkeys();
 
     const auto hook_state = fmod_hook::read_state();
-    if (hook_state.active)
-    {
-        g_fmod->apply_hook_acoustics_state(hook_state);
-    }
-    else
+    g_fmod->apply_hook_acoustics_state(hook_state);
+    if (!hook_state.active)
     {
         scs_sound_state_t mem_state{};
         const bool mem_ok = g_game_memory.read_sound_state(mem_state);
         g_fmod->apply_game_acoustics_state(mem_state, mem_ok);
+    }
+
+    // Never process telemetry events or pump audio while in Main Menu, Escape, СТО, Map, Garage, Dealer, or Alt+Tab!
+    if (g_fmod->is_effectively_paused())
+    {
+        g_fmod->tick_paused(dt);
+        return;
     }
 
     float h_turns = g_telemetry.head_offset.orientation.heading;
@@ -224,58 +276,106 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
         yaw_rad,
         pitch_rad);
 
-    // 2. Engine, Exhaust & Turbo (strictly from official SCS Telemetry channels)
-    const bool engine_running = g_telemetry.engine_enabled || (g_telemetry.rpm > 50.0f);
+    // 2. Engine, Exhaust & Turbo
+    // STRICTLY use g_telemetry.engine_enabled (NEVER "|| rpm > 50"):
+    // When shutting off the engine while rolling in gear, wheel momentum still spins g_telemetry.rpm > 0,
+    // which previously kept the engine roaring and broke shutdown RPM curves!
+    const bool engine_running = g_telemetry.engine_enabled;
+    float audio_rpm = 0.0f;
+    float audio_load = 0.0f;
+    float audio_brake = 0.0f;
 
-    g_fmod->set_slot_parameter("engine", "rpm", g_telemetry.rpm);
-    g_fmod->set_slot_parameter("exhaust", "rpm", g_telemetry.rpm);
-    g_fmod->set_slot_parameter("engine", "load", g_telemetry.effective_throttle);
-    g_fmod->set_slot_parameter("exhaust", "load", g_telemetry.effective_throttle);
-
-    // Synthesize smooth turbo spool pressure [0..1] from RPM & throttle load
-    const float norm_rpm = std::clamp(g_telemetry.rpm / std::max(g_telemetry.rpm_limit, 1800.0f), 0.0f, 1.0f);
-    const float target_turbo = engine_running
-                                   ? std::clamp(norm_rpm * (0.25f + 0.75f * g_telemetry.effective_throttle), 0.0f, 1.0f)
-                                   : 0.0f;
-    const float spool_rate = (target_turbo > g_turbo_pressure) ? 3.5f : 2.2f;
-    g_turbo_pressure += (target_turbo - g_turbo_pressure) * std::clamp(dt * spool_rate, 0.0f, 1.0f);
-    g_fmod->set_slot_parameter("turbo", "turbo", g_turbo_pressure);
-    g_fmod->update_telemetry_cache(g_telemetry.rpm, g_telemetry.effective_throttle, g_turbo_pressure);
-
-    // Engine start/stop transitions
-    if (engine_running && !g_was_engine_running)
+    if (engine_running)
     {
-        g_engine_stop_timer = 0.0f;
-        g_engine_events_stopped = false;
-        g_fmod->set_slot_parameter("engine", "play", 1.0f);
-        g_fmod->set_slot_parameter("exhaust", "play", 1.0f);
-        g_fmod->set_slot_parameter("turbo", "play", 1.0f);
-        g_fmod->set_slot_state("engine", true);
-        g_fmod->set_slot_state("exhaust", true);
-        g_fmod->set_slot_state("turbo", true);
+        audio_rpm = std::max(g_telemetry.rpm, 0.0f);
+        if (audio_rpm > 100.0f)
+        {
+            g_last_running_rpm = audio_rpm;
+        }
+        audio_load = std::clamp(g_telemetry.effective_throttle, 0.0f, 1.0f);
+        audio_brake = should_engine_brake_sound_play() ? 1.0f : 0.0f;
+
+        const float norm_rpm = std::clamp(audio_rpm / std::max(g_telemetry.rpm_limit, 1800.0f), 0.0f, 1.0f);
+        const float target_turbo = std::clamp(norm_rpm * (0.25f + 0.75f * audio_load), 0.0f, 1.0f);
+        const float spool_rate = (target_turbo > g_turbo_pressure) ? 3.5f : 2.2f;
+        g_turbo_pressure += (target_turbo - g_turbo_pressure) * std::clamp(dt * spool_rate, 0.0f, 1.0f);
+
+        if (!g_was_engine_running)
+        {
+            g_engine_stop_timer = 0.0f;
+            g_post_stop_timer = 0.0f;
+            g_engine_run_time = 0.0f;
+            g_engine_events_stopped = false;
+            g_fmod->set_global_parameter("engine_on", 1.0f);
+            g_fmod->set_slot_parameter("engine", "play", 1.0f);
+            g_fmod->set_slot_parameter("exhaust", "play", 1.0f);
+            g_fmod->set_slot_parameter("turbo", "play", 1.0f);
+            g_fmod->set_slot_state("engine", true);
+            g_fmod->set_slot_state("exhaust", true);
+            g_fmod->set_slot_state("turbo", true);
+        }
+
+        g_engine_run_time += dt;
+        if (g_engine_run_time >= 2.0f)
+        {
+            g_fmod->mark_engine_ran();
+        }
     }
-    else if (!engine_running && g_was_engine_running)
+    else
     {
-        g_engine_stop_timer = 0.0f;
-        g_fmod->set_slot_parameter("engine", "play", 0.0f);
-        g_fmod->set_slot_parameter("exhaust", "play", 0.0f);
-        g_fmod->set_slot_parameter("turbo", "play", 0.0f);
+        // Engine is OFF (key off or stalled — even if truck is still coasting in gear!)
+        if (g_was_engine_running)
+        {
+            g_engine_stop_timer = 0.0f;
+            g_post_stop_timer = 0.0f;
+            g_engine_events_stopped = false;
+            g_turbo_pressure = 0.0f;
+            g_shutdown_rpm = std::clamp(g_last_running_rpm, 450.0f, 750.0f);
+            g_fmod->set_global_parameter("engine_on", 0.0f);
+            g_fmod->set_slot_parameter("engine", "play", 0.0f);
+            g_fmod->set_slot_parameter("exhaust", "play", 0.0f);
+            g_fmod->set_slot_parameter("turbo", "play", 0.0f);
+        }
+
+        g_turbo_pressure = std::max(0.0f, g_turbo_pressure - dt * 6.0f);
+
+        if (!g_engine_events_stopped)
+        {
+            // Clean independent spin-down curve (ignores wheel-driven RPM completely!)
+            g_shutdown_rpm = std::max(0.0f, g_shutdown_rpm - dt * 1400.0f);
+            audio_rpm = g_shutdown_rpm;
+            g_engine_stop_timer += dt;
+            if (g_engine_stop_timer >= 1.25f)
+            {
+                g_fmod->set_slot_state("engine", false);
+                g_fmod->set_slot_state("exhaust", false);
+                g_fmod->set_slot_state("turbo", false);
+                g_engine_events_stopped = true;
+                g_post_stop_timer = 0.0f;
+            }
+        }
+        else
+        {
+            audio_rpm = 0.0f;
+            g_post_stop_timer += dt;
+            if (g_post_stop_timer >= 0.45f)
+            {
+                g_fmod->stop_slot_immediate("engine");
+                g_fmod->stop_slot_immediate("exhaust");
+                g_fmod->stop_slot_immediate("turbo");
+                g_fmod->maybe_auto_reload_on_engine_off();
+            }
+        }
     }
     g_was_engine_running = engine_running;
 
-    // After engine shut-down tail completes (~1.5s at 0 RPM), explicitly stop engine/exhaust/turbo
-    // so non-standard mod banks never keep humming in the background or after СТО/service!
-    if (!engine_running && !g_engine_events_stopped && g_telemetry.rpm < 20.0f)
-    {
-        g_engine_stop_timer += dt;
-        if (g_engine_stop_timer >= 1.5f)
-        {
-            g_fmod->set_slot_state("engine", false);
-            g_fmod->set_slot_state("exhaust", false);
-            g_fmod->set_slot_state("turbo", false);
-            g_engine_events_stopped = true;
-        }
-    }
+    g_fmod->set_slot_parameter("engine", "rpm", audio_rpm);
+    g_fmod->set_slot_parameter("exhaust", "rpm", audio_rpm);
+    g_fmod->set_slot_parameter("engine", "load", audio_load);
+    g_fmod->set_slot_parameter("exhaust", "load", audio_load);
+    g_fmod->set_slot_parameter("turbo", "turbo", g_turbo_pressure);
+    g_fmod->set_slot_parameter("engine", "brake", audio_brake);
+    g_fmod->update_telemetry_cache(audio_rpm, audio_load, g_turbo_pressure);
 
     // Electric ignition key clicks (and stop any warning/electronic loops immediately when ignition turns off)
     if (g_telemetry.electric_enabled != g_was_electric_on)
@@ -291,9 +391,6 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
         }
         g_was_electric_on = g_telemetry.electric_enabled;
     }
-
-    // Engine brake parameter
-    g_fmod->set_slot_parameter("engine", "brake", should_engine_brake_sound_play() ? 1.0f : 0.0f);
 
     // 3. Brakes, Air Gear, Retarder & Pneumatics
     if (g_telemetry.park_brake_on != g_was_park_brake_on)
@@ -526,6 +623,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         (version_params->register_for_event(SCS_TELEMETRY_EVENT_configuration, telemetry_configuration, nullptr) == SCS_RESULT_ok) &&
         (version_params->register_for_event(SCS_TELEMETRY_EVENT_paused, telemetry_pause, nullptr) == SCS_RESULT_ok) &&
         (version_params->register_for_event(SCS_TELEMETRY_EVENT_started, telemetry_pause, nullptr) == SCS_RESULT_ok) &&
+        (version_params->register_for_event(SCS_TELEMETRY_EVENT_frame_start, telemetry_frame_start, nullptr) == SCS_RESULT_ok) &&
         (version_params->register_for_event(SCS_TELEMETRY_EVENT_frame_end, telemetry_tick, nullptr) == SCS_RESULT_ok);
 
     if (!events_ok)

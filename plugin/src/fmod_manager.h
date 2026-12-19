@@ -46,14 +46,17 @@ class fmod_manager
     std::vector<audio_driver_info_t> drivers_;
     int current_driver_index_ = 0;
 
-    // Runtime acoustics states (driven directly by ETS2 sound_library_t memory + SCS head_offset telemetry)
-    bool game_paused_ = false;
+    // Runtime acoustics states (driven directly by ETS2 FMOD Hook + memory fallback + SCS head_offset telemetry)
+    bool game_paused_ = true;       // SCS Telemetry SDK starts in paused state (Main Menu) until EVENT_started
+    bool sim_time_paused_ = false;  // True when SCS paused_simulation_time stops advancing (Escape/СТО/Map/Garage)
+    bool game_fmod_paused_ = false; // True when ETS2's own bus:/outside is paused (including Convoy pause menu)
     bool window_focused_ = true;
     bool runtime_muted_ = false;
     bool runtime_dimmed_ = false;
     bool mem_source_ok_ = false;
     uint32_t acoustics_source_mode_ = 0; // 0=HeadOffset, 1=FMOD Hook, 2=Memory fallback
     uint32_t fmod_hook_hits_ = 0;
+    uint32_t muted_stock_mask_ = 0;
     bool camera_outside_ = false;
     bool interior_camera_ = true;
     int camera_mode_ = 1; // 1=Cabin, 2=Exterior, 5=Lean-out
@@ -67,7 +70,7 @@ class fmod_manager
     float head_offset_z_ = 0.0f;
     float head_yaw_rad_ = 0.0f;
     float head_pitch_rad_ = 0.0f;
-    float focus_fade_gain_ = 1.0f;
+    float focus_fade_gain_ = 0.0f;
     float current_window_open_ = 0.0f; // window_pos = max(wnd_left_, wnd_right_) in [0.0..1.0]
     float effective_open_ = 0.0f;      // max(cabin_out, max(wnd_left, wnd_right))
     float smooth_openness_ = 0.0f;     // ~150ms smoothed openness for click-free LPF & gain transitions
@@ -79,6 +82,9 @@ class fmod_manager
     float wnd_right_ = 0.0f;
     float mem_cabin_out_ = 0.0f;
     bool engine_running_active_ = false;
+    bool engine_ran_since_reload_ = false;
+    bool has_auto_reloaded_ = false;
+    std::chrono::steady_clock::time_point last_auto_reload_time_{};
     float last_rpm_ = 0.0f;
     float last_load_ = 0.0f;
     float last_turbo_ = 0.0f;
@@ -87,7 +93,7 @@ class fmod_manager
     shared_acoustics_writer shared_acoustics_;
     shared_control_reader shared_control_;
 
-    // Instant pause/СТО/Alt+Tab silence guard (ETS2 stops calling telemetry_tick while paused or in Service/Menu!)
+    // Instant pause/СТО/Alt+Tab silence guard (covers Escape, Service, Garage, Map, Loading, Convoy menu & Alt+Tab)
     mutable std::recursive_mutex fmod_mutex_;
     std::atomic<bool> audio_hard_paused_{false};
     std::atomic<bool> watchdog_stop_{false};
@@ -117,6 +123,7 @@ class fmod_manager
     // Internal helpers
     static int64_t steady_now_ms();
     static bool is_process_window_focused();
+    bool is_effectively_paused_locked() const;
     void apply_pause_silence_locked(bool paused);
     void start_pause_watchdog();
     void stop_pause_watchdog();
@@ -131,6 +138,7 @@ class fmod_manager
     void sanitize_master_bank_dsps(bool lock_buses = false);
     void apply_3d_source_positions();
     void update_3d_listener();
+    void update_stock_bus_muting();
     void poll_live_control_shm();
     void publish_shared_acoustics(bool connected = true);
     void unload_mod_banks();
@@ -161,6 +169,7 @@ public:
 
     // State controls
     void set_game_paused(bool paused);
+    void set_sim_time_paused(bool paused);
     void set_window_focused(bool focused);
     void toggle_mute();
     void toggle_dim();
@@ -169,6 +178,7 @@ public:
     bool is_muted() const { return runtime_muted_; }
     bool is_dimmed() const { return runtime_dimmed_; }
     bool is_game_paused() const { return game_paused_; }
+    bool is_effectively_paused() const;
 
     // Patch-independent FMOD Hook (primary) + memory fallback + SCS head_offset lean-out
     void apply_hook_acoustics_state(const fmod_hook::intercepted_state_t& state);
@@ -193,11 +203,17 @@ public:
     FMOD_RESULT set_global_parameter(const char* param_name, float value) const;
     FMOD_RESULT set_slot_parameter(const std::string& slot_or_path, const char* param_name, float value);
     FMOD_RESULT set_slot_state(const std::string& slot_or_path, bool state, bool only_when_stopped = false);
+    FMOD_RESULT stop_slot_immediate(const std::string& slot_or_path);
     FMOD_RESULT set_bus_volume(const char* bus_name, float value);
     FMOD_RESULT pause_bus(const char* bus_name, bool state);
 
+    // Anti-underwater automatic bank refresh when engine has been shut off cleanly
+    void mark_engine_ran();
+    void maybe_auto_reload_on_engine_off();
+
     // Per-frame tick & fast 150ms live hot-reload
     void update_telemetry_cache(float rpm, float load, float turbo);
+    void tick_paused(float dt);
     void tick(float dt, bool engine_running);
     void check_hot_reload();
     void reload_banks_for_current_truck();

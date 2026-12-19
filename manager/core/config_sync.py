@@ -54,6 +54,12 @@ DEFAULT_PLUGIN_CONFIG: dict[str, Any] = {
         "bass_gain_db": 0.0,
         "low_crossover_hz": 180.0,
     },
+    "stock_replace": {
+        "engine_group": True,
+        "interior": False,
+        "environment": False,
+        "navigation": False,
+    },
     "default_banks": [],
     "truck_profiles": {},
     "event_mapping": {},

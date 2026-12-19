@@ -31,6 +31,14 @@ struct dsp_settings_t
     float low_crossover_hz = 180.0f;
 };
 
+struct stock_replace_settings_t
+{
+    bool engine_group = true;
+    bool interior = false;
+    bool environment = false;
+    bool navigation = false;
+};
+
 class config
 {
     static constexpr uint32_t current_config_version_ = 3;
@@ -77,6 +85,9 @@ public:
 
     // DSP equalizer & open-window tin-can fix
     dsp_settings_t dsp;
+
+    // Direct runtime stock FMOD bus replacement (never zeroes ETS2/ATS config_local.cfg sliders!)
+    stock_replace_settings_t stock_replace;
 
     // Bank lists: global default and per-truck profiles
     // Key: truck_id (e.g. "daf.xf", "scania.s_2016") or brand_id (e.g. "daf", "scania")

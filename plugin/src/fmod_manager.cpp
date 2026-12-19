@@ -864,9 +864,12 @@ bool fmod_manager::init()
     }
 
     reload_banks_for_current_truck();
+    update_stock_bus_muting();
     capture_file_mtimes();
     last_reload_check_ = std::chrono::steady_clock::now();
     last_status_write_ = last_reload_check_;
+    // SCS Telemetry SDK starts in the Main Menu (paused state) until SCS_TELEMETRY_EVENT_started fires.
+    apply_pause_silence_locked(true);
     publish_shared_acoustics(true);
     write_runtime_status(true);
     start_pause_watchdog();
@@ -1264,15 +1267,26 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
     }
 
     register_standard_scs_buses();
+    sanitize_master_bank_dsps(true);
     attach_cabin_muffle_dsp();
     apply_3d_source_positions();
 
-    // Lock FMOD Studio global parameters (wnd_left=1.0, wnd_right=1.0, cabin_out=1.0) so standard master.bank
-    // ALWAYS outputs full-spectrum raw bass without SCS's tin-can window filter.
+    // Lock our plugin's FMOD Studio global parameters (wnd_left=1.0, wnd_right=1.0, cabin_out=1.0)
+    // so standard master.bank ALWAYS outputs full-spectrum raw bass without SCS's tin-can window filter.
     lock_raw_fmod_global_params();
 
     apply_category_volumes();
     update_dsp_parameters();
+    update_stock_bus_muting();
+
+    if (audio_hard_paused_.load(std::memory_order_acquire))
+    {
+        for (auto& [_, ev] : fmod_events_map_)
+        {
+            ev.set_paused(true);
+        }
+    }
+
     status_dirty_ = true;
     return true;
 }
@@ -1286,8 +1300,8 @@ void fmod_manager::reload_banks_for_current_truck()
     active_profile_key_ = profile_key;
     load_bank_list(banks);
 
-    // If engine is currently running, restart engine/exhaust/turbo seamlessly with live RPM/load/turbo
-    if (engine_running_active_)
+    // Only restart engine/exhaust/turbo seamlessly if engine is actually running AND game is not paused in a menu
+    if (engine_running_active_ && !is_effectively_paused_locked())
     {
         set_slot_parameter("engine", "rpm", last_rpm_);
         set_slot_parameter("exhaust", "rpm", last_rpm_);
@@ -1399,15 +1413,69 @@ void fmod_manager::apply_category_volumes()
     set_slot_vol("reverse", warn_ev_vol);
 }
 
+void fmod_manager::update_stock_bus_muting()
+{
+    uint32_t mask = fmod_hook::STOCK_MUTE_NONE;
+
+    if (!runtime_muted_ && !loaded_bank_names_.empty() && config != nullptr)
+    {
+        auto has_slot = [&](const char* slot) {
+            return get_slot_event(slot) != nullptr;
+        };
+
+        const bool has_engine =
+            has_slot("engine") || has_slot("exhaust") || has_slot("turbo") || has_slot("start_bad");
+        const bool has_effects =
+            has_slot("air_brake") || has_slot("air_cutoff") || has_slot("air_gear") ||
+            has_slot("lift_axle") || has_slot("retarder") || has_slot("reverse") ||
+            has_slot("horn") || has_slot("air_horn");
+        const bool has_interior =
+            has_slot("blinker_on") || has_slot("blinker_off") || has_slot("stick_blinker") ||
+            has_slot("park_brake") || has_slot("keys_start") || has_slot("wipers_up") ||
+            has_slot("stick_lights") || has_slot("stick_wipers");
+
+        if (config->stock_replace.engine_group && has_engine)
+        {
+            mask |= fmod_hook::STOCK_MUTE_ENGINE | fmod_hook::STOCK_MUTE_EXHAUST | fmod_hook::STOCK_MUTE_TURBO;
+        }
+        if (config->stock_replace.interior)
+        {
+            if (has_effects) mask |= fmod_hook::STOCK_MUTE_EFFECTS;
+            if (has_interior) mask |= fmod_hook::STOCK_MUTE_INTERIOR;
+        }
+        if (config->stock_replace.environment)
+        {
+            mask |= fmod_hook::STOCK_MUTE_ENV;
+        }
+        if (config->stock_replace.navigation)
+        {
+            mask |= fmod_hook::STOCK_MUTE_NAV;
+        }
+    }
+
+    fmod_hook::set_stock_mute_mask(mask);
+}
+
 void fmod_manager::update_master_gain(const float dt)
 {
     if (config == nullptr) return;
+    if (audio_hard_paused_.load(std::memory_order_acquire))
+    {
+        set_bus_volume("", 0.0f);
+        if (master_channel_group_ != nullptr)
+        {
+            master_channel_group_->setMute(true);
+            master_channel_group_->setVolume(0.0f);
+            master_channel_group_->setPaused(true);
+        }
+        return;
+    }
 
-    const bool should_fade_mute = config->auto_mute_pause_alttab && (game_paused_ || !window_focused_);
+    const bool should_fade_mute = is_effectively_paused_locked();
     const float target_focus_gain = should_fade_mute ? 0.0f : 1.0f;
 
-    // Smooth ~250ms fade-out / fade-in
-    constexpr float fade_rate = 4.0f;
+    // Smooth ~180ms fade-in / fade-out
+    constexpr float fade_rate = 5.5f;
     const float step = std::clamp(dt, 0.001f, 0.1f) * fade_rate;
     if (focus_fade_gain_ < target_focus_gain)
     {
@@ -1430,10 +1498,10 @@ void fmod_manager::update_master_gain(const float dt)
         effective_master *= dim_factor;
     }
 
-    // Apply to both Studio root bus and Core master channel group for instant reliable silencing
     set_bus_volume("", effective_master);
     if (master_channel_group_ != nullptr)
     {
+        master_channel_group_->setMute(runtime_muted_);
         master_channel_group_->setVolume(runtime_muted_ ? 0.0f : 1.0f);
     }
 }
@@ -1454,36 +1522,70 @@ bool fmod_manager::is_process_window_focused()
     return fg_pid == GetCurrentProcessId();
 }
 
+bool fmod_manager::is_effectively_paused_locked() const
+{
+    const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
+    // In-game pause/menu/СТО/Map/Garage ALWAYS silences audio; auto_mute_pause_alttab controls Alt+Tab focus loss.
+    return game_paused_ || sim_time_paused_ || game_fmod_paused_ || (auto_mute && !window_focused_);
+}
+
+bool fmod_manager::is_effectively_paused() const
+{
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    return is_effectively_paused_locked();
+}
+
 void fmod_manager::apply_pause_silence_locked(const bool paused)
 {
     if (audio_hard_paused_.load(std::memory_order_acquire) == paused) return;
     audio_hard_paused_.store(paused, std::memory_order_release);
 
+    static const char* kPauseBuses[] = {
+        "", "outside", "outside/exterior", "cabin", "cabin/interior"
+    };
+
     if (paused)
     {
         focus_fade_gain_ = 0.0f;
+        for (auto& [_, ev] : fmod_events_map_)
+        {
+            ev.set_paused(true);
+        }
         set_bus_volume("", 0.0f);
-        pause_bus("", true);
+        for (const char* b : kPauseBuses)
+        {
+            pause_bus(b, true);
+        }
         if (master_channel_group_ != nullptr)
         {
+            master_channel_group_->setMute(true);
             master_channel_group_->setVolume(0.0f);
             master_channel_group_->setPaused(true);
         }
     }
     else
     {
-        // Resume paused buses cleanly with zero initial gain so update_master_gain() fades in click-free (~180ms)
+        // Resume paused events & buses with zero initial gain so update_master_gain() fades in click-free (~180ms)
         focus_fade_gain_ = 0.0f;
-        pause_bus("", false);
+        for (const char* b : kPauseBuses)
+        {
+            pause_bus(b, false);
+        }
+        for (auto& [_, ev] : fmod_events_map_)
+        {
+            ev.set_paused(false);
+        }
         if (master_channel_group_ != nullptr)
         {
             master_channel_group_->setPaused(false);
+            master_channel_group_->setMute(runtime_muted_);
             master_channel_group_->setVolume(runtime_muted_ ? 0.0f : 1.0f);
         }
     }
 
     if (system_ != nullptr)
     {
+        system_->flushCommands();
         system_->update();
     }
     if (core_system_ != nullptr)
@@ -1512,22 +1614,25 @@ void fmod_manager::watchdog_loop()
 {
     while (!watchdog_stop_.load(std::memory_order_acquire))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
         if (watchdog_stop_.load(std::memory_order_acquire)) break;
 
         const int64_t last_ms = last_tick_ms_.load(std::memory_order_acquire);
-        const bool tick_stalled = (last_ms > 0) && ((steady_now_ms() - last_ms) > 150);
+        const bool tick_stalled = (last_ms > 0) && ((steady_now_ms() - last_ms) > 140);
         const bool unfocused = !is_process_window_focused();
+        const auto hook_st = fmod_hook::read_state();
 
         std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+        game_fmod_paused_ = hook_st.game_audio_paused;
         const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
-        const bool should_hard_pause = game_paused_ || tick_stalled || (auto_mute && unfocused);
+        const bool should_hard_pause =
+            game_paused_ || sim_time_paused_ || game_fmod_paused_ || tick_stalled || (auto_mute && unfocused);
 
         if (should_hard_pause)
         {
             apply_pause_silence_locked(true);
         }
-        else if (!tick_stalled && !game_paused_ && !(auto_mute && unfocused))
+        else if (!tick_stalled && !is_effectively_paused_locked())
         {
             apply_pause_silence_locked(false);
         }
@@ -1544,20 +1649,36 @@ void fmod_manager::set_game_paused(const bool paused)
         status_dirty_ = true;
     }
 
-    // ETS2 stops firing telemetry_tick immediately on Escape, Service (СТО), Map, Garage, or Dealer!
-    // We MUST pause & flush FMOD right here inside telemetry_pause so engine & electronics stop at 0 ms.
     if (paused)
     {
         apply_pause_silence_locked(true);
     }
     else
     {
+        sim_time_paused_ = false;
         last_tick_ms_.store(steady_now_ms(), std::memory_order_release);
-        const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
-        if (!(auto_mute && !window_focused_))
+        if (!is_effectively_paused_locked())
         {
             apply_pause_silence_locked(false);
         }
+    }
+}
+
+void fmod_manager::set_sim_time_paused(const bool paused)
+{
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    if (sim_time_paused_ != paused)
+    {
+        sim_time_paused_ = paused;
+        status_dirty_ = true;
+    }
+    if (paused)
+    {
+        apply_pause_silence_locked(true);
+    }
+    else if (!is_effectively_paused_locked())
+    {
+        apply_pause_silence_locked(false);
     }
 }
 
@@ -1588,10 +1709,12 @@ void fmod_manager::toggle_dim()
 
 void fmod_manager::set_muted(const bool muted)
 {
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
     if (runtime_muted_ != muted)
     {
         runtime_muted_ = muted;
-        std::string msg = std::string("[TS-Sound-Studio] Global Mute: ") + (runtime_muted_ ? "ON" : "OFF");
+        update_stock_bus_muting();
+        std::string msg = std::string("[TS-Sound-Studio] Global Mute: ") + (runtime_muted_ ? "ON (stock sounds restored)" : "OFF");
         scs_log_(SCS_LOG_TYPE_message, msg.c_str());
         status_dirty_ = true;
     }
@@ -1611,6 +1734,18 @@ void fmod_manager::set_dimmed(const bool dimmed)
 void fmod_manager::apply_hook_acoustics_state(const fmod_hook::intercepted_state_t& state)
 {
     fmod_hook_hits_ = state.hit_count;
+    muted_stock_mask_ = state.muted_stock_mask;
+
+    if (game_fmod_paused_ != state.game_audio_paused)
+    {
+        game_fmod_paused_ = state.game_audio_paused;
+        status_dirty_ = true;
+        if (game_fmod_paused_)
+        {
+            apply_pause_silence_locked(true);
+        }
+    }
+
     if (!state.active) return;
 
     const float wl = std::clamp(state.wnd_left, 0.0f, 1.0f);
@@ -1823,6 +1958,13 @@ FMOD_RESULT fmod_manager::set_slot_state(const std::string& slot_or_path, const 
     return state ? ev->start() : ev->stop(FMOD_STUDIO_STOP_ALLOWFADEOUT);
 }
 
+FMOD_RESULT fmod_manager::stop_slot_immediate(const std::string& slot_or_path)
+{
+    auto* ev = get_slot_event(slot_or_path);
+    if (ev == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
+    return ev->stop(FMOD_STUDIO_STOP_IMMEDIATE);
+}
+
 FMOD_RESULT fmod_manager::set_bus_volume(const char* bus_name, const float value)
 {
     auto* bus = get_bus(bus_name);
@@ -1941,6 +2083,7 @@ void fmod_manager::check_hot_reload()
         apply_audio_device();
         apply_category_volumes();
         update_dsp_parameters();
+        update_stock_bus_muting();
 
         std::string next_profile;
         const auto next_banks = resolve_banks_for_truck(next_profile);
@@ -1984,7 +2127,7 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["loaded_banks"] = loaded_bank_names_;
     j["plugin_muted"] = runtime_muted_;
     j["plugin_dimmed"] = runtime_dimmed_;
-    j["paused"] = game_paused_;
+    j["paused"] = is_effectively_paused_locked();
     j["window_focused"] = window_focused_;
     j["is_outside"] = is_outside();
     j["camera_outside"] = camera_outside_;
@@ -1993,6 +2136,7 @@ void fmod_manager::write_runtime_status(const bool connected)
     j["mem_source_ok"] = mem_source_ok_;
     j["source_mode"] = acoustics_source_mode_;
     j["fmod_hook_hits"] = fmod_hook_hits_;
+    j["stock_buses_muted"] = muted_stock_mask_;
     j["camera_mode"] = camera_mode_;
     j["muffle_cutoff_hz"] = current_cutoff_hz_;
     j["wnd_left"] = wnd_left_;
@@ -2034,6 +2178,41 @@ void fmod_manager::write_runtime_status(const bool connected)
     status_dirty_ = false;
 }
 
+void fmod_manager::mark_engine_ran()
+{
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    engine_ran_since_reload_ = true;
+}
+
+void fmod_manager::maybe_auto_reload_on_engine_off()
+{
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    if (!engine_ran_since_reload_ || engine_running_active_ || is_effectively_paused_locked())
+    {
+        return;
+    }
+    if (loaded_bank_names_.empty())
+    {
+        engine_ran_since_reload_ = false;
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (has_auto_reloaded_ &&
+        std::chrono::duration_cast<std::chrono::seconds>(now - last_auto_reload_time_).count() < 5)
+    {
+        return;
+    }
+
+    engine_ran_since_reload_ = false;
+    has_auto_reloaded_ = true;
+    last_auto_reload_time_ = now;
+
+    scs_log_(SCS_LOG_TYPE_message,
+             "[TS-Sound-Studio] Engine shut off -> auto-reloading sound banks cleanly (anti-underwater refresh)");
+    reload_banks_for_current_truck();
+}
+
 void fmod_manager::update_telemetry_cache(const float rpm, const float load, const float turbo)
 {
     last_rpm_ = rpm;
@@ -2041,18 +2220,48 @@ void fmod_manager::update_telemetry_cache(const float rpm, const float load, con
     last_turbo_ = turbo;
 }
 
+void fmod_manager::tick_paused(const float dt)
+{
+    (void)dt;
+    std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
+    last_tick_ms_.store(steady_now_ms(), std::memory_order_release);
+
+    // Strictly enforce hard pause & mute while in Menu / Escape / СТО / Map / Garage / Alt+Tab
+    apply_pause_silence_locked(true);
+    set_bus_volume("", 0.0f);
+    if (master_channel_group_ != nullptr)
+    {
+        master_channel_group_->setMute(true);
+        master_channel_group_->setVolume(0.0f);
+        master_channel_group_->setPaused(true);
+    }
+
+    // Keep desktop manager live controls, hot-reload & status responsive without pumping audio!
+    poll_live_control_shm();
+    check_hot_reload();
+    update_stock_bus_muting();
+
+    const auto now = std::chrono::steady_clock::now();
+    if (status_dirty_ ||
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_status_write_).count() >= 150)
+    {
+        last_status_write_ = now;
+        write_runtime_status(true);
+    }
+}
+
 void fmod_manager::tick(const float dt, const bool engine_running)
 {
     std::lock_guard<std::recursive_mutex> lock(fmod_mutex_);
     last_tick_ms_.store(steady_now_ms(), std::memory_order_release);
 
-    const bool auto_mute = (config != nullptr) ? config->auto_mute_pause_alttab : true;
-    const bool should_pause = game_paused_ || (auto_mute && !window_focused_);
-    if (should_pause)
+    if (is_effectively_paused_locked())
     {
-        apply_pause_silence_locked(true);
+        tick_paused(dt);
+        return;
     }
-    else if (audio_hard_paused_.load(std::memory_order_acquire))
+
+    if (audio_hard_paused_.load(std::memory_order_acquire))
     {
         apply_pause_silence_locked(false);
     }
@@ -2061,6 +2270,7 @@ void fmod_manager::tick(const float dt, const bool engine_running)
     engine_running_active_ = engine_running;
     poll_live_control_shm();
     check_hot_reload();
+    update_stock_bus_muting();
     lock_raw_fmod_global_params();
     update_master_gain(dt);
     update_acoustics(dt);
@@ -2072,7 +2282,7 @@ void fmod_manager::tick(const float dt, const bool engine_running)
 
     if (engine_just_started)
     {
-        sanitize_master_bank_dsps(false);
+        sanitize_master_bank_dsps(true);
     }
 
     const auto now = std::chrono::steady_clock::now();

@@ -11,7 +11,7 @@ import customtkinter as ctk
 
 from manager.core.bank_manager import BankEntry, auto_order_enabled_banks, delete_bank, list_plugin_banks
 from manager.core.config_sync import trigger_bank_reload
-from manager.core.game_sound_replacer import apply_stock_sound_replacement, restore_stock_sounds
+from manager.core.game_sound_replacer import restore_stock_sounds
 from manager.core.guid_parser import compute_stock_flags_for_banks, is_effects_only_bank_name, summarize_bank_scope
 from manager.core.steam_finder import scan_steam_workshop
 from manager.core.truck_catalog import get_trucks_for_game
@@ -249,15 +249,15 @@ class BanksTab(ctk.CTkFrame):
         if self.app.i18n.language == "ru":
             self._lbl_stock_desc.configure(
                 text=(
-                    "Глушатся только оригинальные Двигатель, Выхлоп и Турбина — салон, эффекты, окружение и навигация игры "
-                    "не трогаются. При выключении банков оригинальные звуки возвращаются точно на место."
+                    "Прямая замена через FMOD игры в реальном времени — ползунки громкости в настройках ETS2/ATS "
+                    "НЕ глушатся в ноль и не трогаются! При выключении банков или Mute (F8) звук игры возвращается мгновенно."
                 )
             )
         else:
             self._lbl_stock_desc.configure(
                 text=(
-                    "Only stock Engine, Exhaust & Turbo are muted — original cabin, effects, ambient & navigation sounds "
-                    "remain untouched. Disabling banks restores original game sounds transparently."
+                    "Direct live FMOD bus replacement — ETS2/ATS in-game volume sliders are NEVER zeroed or modified! "
+                    "Disabling banks or toggling Mute (F8) restores stock game audio instantaneously."
                 )
             )
         self._stock_switches["engine_group"].configure(text=self._t("cat_engine_group"))
@@ -491,14 +491,33 @@ class BanksTab(ctk.CTkFrame):
             command=lambda n=entry.name: self._on_delete_bank(n),
         ).pack(side="left", padx=(4, 0))
 
-    # ------------------------------------------------------------------ Auto Stock Sound Sync
+    # ------------------------------------------------------------------ Auto Stock Sound Sync (Live FMOD — NO config_local.cfg zeroing!)
+    def _restore_legacy_cfg_backups_if_any(self) -> int:
+        """Auto-restore any leftover v3.3.0 config_local.cfg backups so ETS2 sliders are never left zeroed."""
+        from manager.core.game_sound_replacer import (
+            BACKUP_SUFFIX,
+            JSON_BACKUP_SUFFIX,
+            find_profile_config_files,
+        )
+
+        configs = find_profile_config_files(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
+        has_legacy = any(
+            cfg.with_name(cfg.name + JSON_BACKUP_SUFFIX).exists()
+            or cfg.with_name(cfg.name + BACKUP_SUFFIX).exists()
+            for cfg in configs
+        )
+        if not has_legacy:
+            return 0
+        res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
+        return res.profiles_updated
+
     def sync_stock_with_active_banks(self, apply_to_disk: bool = True) -> None:
-        """React immediately to active banks and Global Mute:
-        - If Global Mute is ON or 0 banks are enabled -> uncheck all switches & restore original game sounds.
-        - Otherwise -> enable switches matching active bank categories (engine, air_brake/interior, env, nav) & apply.
-        """
+        """Sync live FMOD stock-bus replacement with active banks & Global Mute — NEVER zeroes ETS2/ATS sliders!"""
         plugin_muted = bool(self.app.plugin_config.get("plugin_muted", False))
         enabled_infos = [e.guid_info for e in self._bank_entries if e.enabled]
+
+        if apply_to_disk:
+            self._restore_legacy_cfg_backups_if_any()
 
         if plugin_muted or not enabled_infos:
             flags = {
@@ -509,44 +528,30 @@ class BanksTab(ctk.CTkFrame):
             }
             for k, v in flags.items():
                 self._stock_vars[k].set(v)
-            self._save_stock_flags()
+            self._save_stock_flags(save_plugin_cfg=apply_to_disk)
 
-            if apply_to_disk:
-                res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
-                reason = "Mute активен" if plugin_muted else "все банки выключены"
-                if res.game_running:
-                    self._lbl_stock_status.configure(
-                        text=f"⚠ Стандартные звуки ({reason}) вернутся после выхода из игры",
-                        text_color=P.STATUS_ORANGE,
-                    )
-                else:
-                    self._lbl_stock_status.configure(
-                        text=f"✓ Стандартные звуки возвращены ({reason})",
-                        text_color=P.ACCENT_BRIGHT,
-                    )
-            else:
-                reason = "Mute активен" if plugin_muted else "все банки выключены"
-                self._lbl_stock_status.configure(
-                    text=f"Стандартные звуки будут возвращены ({reason})",
-                    text_color=P.STATUS_ORANGE,
-                )
+            reason = "Mute активен" if plugin_muted else "все банки выключены"
+            self._lbl_stock_status.configure(
+                text=f"✓ Стандартные звуки активны ({reason}) — настройки игры не трогались",
+                text_color=P.ACCENT_BRIGHT,
+            )
             return
 
         flags = compute_stock_flags_for_banks(enabled_infos)
         for k, v in flags.items():
             self._stock_vars[k].set(v)
-        self._save_stock_flags()
+        self._save_stock_flags(save_plugin_cfg=apply_to_disk)
 
-        if apply_to_disk:
-            if any(flags.values()):
-                res = apply_stock_sound_replacement(
-                    self.app.active_game, flags, custom_docs_dir=self._get_custom_docs_dir()
-                )
-                color = P.STATUS_ORANGE if (res.game_running or res.profiles_updated == 0) else P.STATUS_GREEN
-                self._lbl_stock_status.configure(text=res.message, text_color=color)
-            else:
-                res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
-                self._lbl_stock_status.configure(text=res.message, text_color=P.ACCENT_BRIGHT)
+        if any(flags.values()):
+            self._lbl_stock_status.configure(
+                text="✓ Прямая замена через FMOD активна (двигатель/выхлоп/турбина) — ползунки в ETS2/ATS не тронуты!",
+                text_color=P.STATUS_GREEN,
+            )
+        else:
+            self._lbl_stock_status.configure(
+                text="✓ Стандартный двигатель игры не глушится (активны только банки эффектов)",
+                text_color=P.ACCENT_BRIGHT,
+            )
 
     # ------------------------------------------------------------------ Bank Actions
     def _on_profile_selected(self, label: str) -> None:
@@ -653,12 +658,16 @@ class BanksTab(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _save_stock_flags(self) -> None:
-        self.app.settings.data["stock_replace_flags"] = {k: v.get() for k, v in self._stock_vars.items()}
+    def _save_stock_flags(self, save_plugin_cfg: bool = True) -> None:
+        flags = {k: bool(v.get()) for k, v in self._stock_vars.items()}
+        self.app.settings.data["stock_replace_flags"] = flags
         self.app.settings.save()
+        self.app.plugin_config["stock_replace"] = dict(flags)
+        if save_plugin_cfg:
+            self.app.save_plugin_config_now()
 
     def _on_manual_stock_switch(self) -> None:
-        self._save_stock_flags()
+        self._save_stock_flags(save_plugin_cfg=True)
         flags = {k: v.get() for k, v in self._stock_vars.items()}
         if not any(flags.values()):
             self._on_restore_stock()
@@ -679,24 +688,32 @@ class BanksTab(ctk.CTkFrame):
             self._lbl_stock_status.configure(text=f"Папка профилей: {chosen}", text_color=P.ACCENT_BRIGHT)
 
     def _on_apply_stock(self) -> None:
-        self._save_stock_flags()
+        self._save_stock_flags(save_plugin_cfg=True)
         flags = {k: v.get() for k, v in self._stock_vars.items()}
         if not any(flags.values()):
             self._on_restore_stock()
             return
-        res = apply_stock_sound_replacement(
-            self.app.active_game, flags, custom_docs_dir=self._get_custom_docs_dir()
+        self._restore_legacy_cfg_backups_if_any()
+        self._lbl_stock_status.configure(
+            text="✓ Применено напрямую через FMOD плагина (без перезапуска игры и без обнуления настроек ETS2/ATS)!",
+            text_color=P.STATUS_GREEN,
         )
-        color = P.STATUS_ORANGE if (res.game_running or res.profiles_updated == 0) else P.STATUS_GREEN
-        self._lbl_stock_status.configure(text=res.message, text_color=color)
 
     def _on_restore_stock(self) -> None:
         for v in self._stock_vars.values():
             v.set(False)
-        self._save_stock_flags()
-        res = restore_stock_sounds(self.app.active_game, custom_docs_dir=self._get_custom_docs_dir())
-        color = P.STATUS_ORANGE if res.game_running else P.ACCENT_BRIGHT
-        self._lbl_stock_status.configure(text=res.message, text_color=color)
+        self._save_stock_flags(save_plugin_cfg=True)
+        restored = self._restore_legacy_cfg_backups_if_any()
+        if restored > 0:
+            self._lbl_stock_status.configure(
+                text=f"✓ Прямая замена отключена, старые профили ({restored}) восстановлены.",
+                text_color=P.ACCENT_BRIGHT,
+            )
+        else:
+            self._lbl_stock_status.configure(
+                text="✓ Стандартные звуки игры возвращены мгновенно (ползунки настроек игры не трогались).",
+                text_color=P.ACCENT_BRIGHT,
+            )
 
     def set_banner(self, text: str, is_error: bool = False) -> None:
         self._banner.configure(text=text, text_color=P.DANGER if is_error else P.ACCENT_BRIGHT)

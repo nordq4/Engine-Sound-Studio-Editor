@@ -82,6 +82,12 @@ FMOD_RESULT fmod_event::set_volume(const float value) const
     return event_instance_->setVolume(value);
 }
 
+FMOD_RESULT fmod_event::set_paused(const bool paused) const
+{
+    if (event_instance_ == nullptr) return FMOD_ERR_NOTREADY;
+    return event_instance_->setPaused(paused);
+}
+
 FMOD_RESULT fmod_event::set_3d_attributes(const float x, const float y, const float z) const
 {
     if (event_instance_ == nullptr) return FMOD_ERR_NOTREADY;

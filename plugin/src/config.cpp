@@ -103,6 +103,15 @@ bool config::load_config()
         dsp.low_crossover_hz = std::clamp(get_or<float>(d, "low_crossover_hz", 180.0f), 60.0f, 400.0f);
     }
 
+    if (j.contains("stock_replace") && j["stock_replace"].is_object())
+    {
+        const auto& sr = j["stock_replace"];
+        stock_replace.engine_group = get_or<bool>(sr, "engine_group", true);
+        stock_replace.interior = get_or<bool>(sr, "interior", false);
+        stock_replace.environment = get_or<bool>(sr, "environment", false);
+        stock_replace.navigation = get_or<bool>(sr, "navigation", false);
+    }
+
     default_banks.clear();
     if (j.contains("default_banks") && j["default_banks"].is_array())
     {
@@ -204,6 +213,12 @@ bool config::save_config() const
         {"muffle_strength", dsp.muffle_strength},
         {"bass_gain_db", dsp.bass_gain_db},
         {"low_crossover_hz", dsp.low_crossover_hz}
+    };
+    j["stock_replace"] = {
+        {"engine_group", stock_replace.engine_group},
+        {"interior", stock_replace.interior},
+        {"environment", stock_replace.environment},
+        {"navigation", stock_replace.navigation}
     };
     j["default_banks"] = default_banks;
 
