@@ -1258,6 +1258,7 @@ bool fmod_manager::load_bank_list(const std::vector<std::string>& bank_names)
             continue;
         }
 
+        bank->loadSampleData();
         loaded_mod_banks_.push_back(bank);
         loaded_bank_names_.push_back(bank_name);
         load_guids_for_bank(bank_name, bank);
@@ -1963,6 +1964,15 @@ FMOD_RESULT fmod_manager::stop_slot_immediate(const std::string& slot_or_path)
     auto* ev = get_slot_event(slot_or_path);
     if (ev == nullptr) return FMOD_ERR_EVENT_NOTFOUND;
     return ev->stop(FMOD_STUDIO_STOP_IMMEDIATE);
+}
+
+bool fmod_manager::is_slot_playing(const std::string& slot_or_path)
+{
+    auto* ev = get_slot_event(slot_or_path);
+    if (ev == nullptr) return false;
+    FMOD_STUDIO_PLAYBACK_STATE st = FMOD_STUDIO_PLAYBACK_STOPPED;
+    if (ev->get_playback_state(&st) != FMOD_OK) return false;
+    return st != FMOD_STUDIO_PLAYBACK_STOPPED;
 }
 
 FMOD_RESULT fmod_manager::set_bus_volume(const char* bus_name, const float value)

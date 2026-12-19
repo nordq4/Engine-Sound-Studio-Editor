@@ -23,12 +23,24 @@ struct scs_sound_state_t
     float window_right = 0.0f;     // continuous [0.0..1.0]
 };
 
+struct scs_actor_state_t
+{
+    bool valid = false;
+    uint32_t engine_state = 0;   // 0 = off, 1 = cranking (starter), 2 = running, 3 = shutting down
+    bool ignition = false;
+    bool has_turbo = false;
+    float turbo_pressure = 0.0f; // 0.0..1.0
+};
+
 class scs_game_memory
 {
     uintptr_t game_base_ = 0;
     size_t image_size_ = 0;
     uintptr_t sound_system_ptr_ = 0;
+    uintptr_t base_ctrl_ptr_ = 0;
+    uint32_t game_actor_offset_ = 0;
     bool scanned_ = false;
+    bool actor_scanned_ = false;
 
     static bool is_readable_memory(const uintptr_t addr, const size_t bytes)
     {
@@ -215,6 +227,77 @@ public:
         out.camera_rot_cabin = std::isfinite(cam_rot) ? cam_rot : 0.0f;
         out.window_left = std::clamp(wnd_l, 0.0f, 1.0f);
         out.window_right = std::clamp(wnd_r, 0.0f, 1.0f);
+        return true;
+    }
+
+    bool scan_game_actor()
+    {
+        actor_scanned_ = true;
+        base_ctrl_ptr_ = 0;
+        game_actor_offset_ = 0;
+        if (game_base_ == 0 || image_size_ == 0) init_module_info();
+        if (game_base_ == 0 || image_size_ == 0) return false;
+
+        // Upstream dariowouters/ts-fmod-plugin base_ctrl / game_actor_u pointer pattern (ETS2/ATS 1.50 - 1.62+)
+        const uintptr_t match = scan_pattern_safe(
+            "48 8b ? ? ? ? ? 48 8b ? 48 8b ? 48 8b 80",
+            game_base_,
+            image_size_);
+        if (match == 0 || !is_readable_memory(match + 16, sizeof(uint32_t)))
+        {
+            return false;
+        }
+
+        const int32_t rel32 = *reinterpret_cast<const int32_t*>(match + 3);
+        const uintptr_t resolved = match + static_cast<intptr_t>(rel32) + 7;
+        const uint32_t actor_off = *reinterpret_cast<const uint32_t*>(match + 16);
+        if (!is_readable_memory(resolved, sizeof(uintptr_t)) || actor_off == 0 || actor_off > 0x10000u)
+        {
+            return false;
+        }
+
+        base_ctrl_ptr_ = resolved;
+        game_actor_offset_ = actor_off;
+        return true;
+    }
+
+    bool read_actor_state(scs_actor_state_t& out, const bool telem_electric, const bool telem_engine)
+    {
+        out = scs_actor_state_t{};
+        if (base_ctrl_ptr_ == 0 && !actor_scanned_)
+        {
+            scan_game_actor();
+        }
+        if (base_ctrl_ptr_ == 0 || game_actor_offset_ == 0) return false;
+        if (!is_readable_memory(base_ctrl_ptr_, sizeof(uintptr_t))) return false;
+
+        const uintptr_t base_ctrl = *reinterpret_cast<const uintptr_t*>(base_ctrl_ptr_);
+        if (base_ctrl == 0 || !is_readable_memory(base_ctrl + game_actor_offset_, sizeof(uintptr_t))) return false;
+
+        const uintptr_t actor_ptr = *reinterpret_cast<const uintptr_t*>(base_ctrl + game_actor_offset_);
+        if (actor_ptr == 0 || !is_readable_memory(actor_ptr, 0x0390)) return false;
+
+        // ETS2/ATS 1.62 x64 game_actor_u offsets (read-only):
+        //   +0x01B8: uint32_t engine_state (0 = off, 1 = cranking, 2 = running, 3 = shutting down)
+        //   +0x01BC: uint8_t  ignition (0 or 1)
+        //   +0x0388: float    turbo_pressure (0.0..1.0)
+        const uint32_t eng_state = *reinterpret_cast<const uint32_t*>(actor_ptr + 0x01B8);
+        const uint8_t ign_raw = *reinterpret_cast<const uint8_t*>(actor_ptr + 0x01BC);
+        const float turbo_raw = *reinterpret_cast<const float*>(actor_ptr + 0x0388);
+
+        // Strict sanity & SCS Telemetry cross-validation so shifted offsets on future patches fall back safely
+        if (eng_state > 3u || ign_raw > 1u) return false;
+        if (telem_engine && eng_state == 0u) return false;
+        if (!telem_electric && ign_raw != 0u && eng_state == 0u) return false;
+
+        out.valid = true;
+        out.engine_state = eng_state;
+        out.ignition = (ign_raw != 0u);
+        if (std::isfinite(turbo_raw) && turbo_raw >= 0.0f && turbo_raw <= 1.25f)
+        {
+            out.has_turbo = true;
+            out.turbo_pressure = std::clamp(turbo_raw, 0.0f, 1.0f);
+        }
         return true;
     }
 };

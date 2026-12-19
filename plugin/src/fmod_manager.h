@@ -204,6 +204,7 @@ public:
     FMOD_RESULT set_slot_parameter(const std::string& slot_or_path, const char* param_name, float value);
     FMOD_RESULT set_slot_state(const std::string& slot_or_path, bool state, bool only_when_stopped = false);
     FMOD_RESULT stop_slot_immediate(const std::string& slot_or_path);
+    bool is_slot_playing(const std::string& slot_or_path);
     FMOD_RESULT set_bus_volume(const char* bus_name, float value);
     FMOD_RESULT pause_bus(const char* bus_name, bool state);
 

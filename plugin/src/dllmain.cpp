@@ -33,10 +33,11 @@ namespace
     bool g_is_air_warning_playing = false;
     bool g_was_braking = false;
     float g_turbo_pressure = 0.0f;
-    float g_last_running_rpm = 600.0f;
-    float g_shutdown_rpm = 0.0f;
+    float g_prev_telem_rpm = 0.0f;
+    uint32_t g_engine_phase = 0; // 0 = off, 1 = cranking (starter), 2 = running, 3 = shutting down
+    float g_crank_idle_timer = 0.0f;
     float g_engine_run_time = 0.0f;
-    float g_engine_stop_timer = 0.0f;
+    float g_shutdown_timer = 0.0f;
     float g_post_stop_timer = 0.0f;
     bool g_engine_events_stopped = true;
 
@@ -45,7 +46,7 @@ namespace
     bool g_has_prev_sim_time = false;
     int g_sim_freeze_frames = 0;
 
-    // Read-only ETS2/ATS sound_library_t memory reader (window_pos, interior_camera, is_camera_inside, cabin_out)
+    // Read-only ETS2/ATS memory reader (sound_library_t fallback + game_actor_u engine_state/turbo_pressure)
     scs_game_memory g_game_memory;
 
     // Global Mute/Dim hotkey edge tracking only (window & camera states come directly from ETS2 FMOD Hook + memory + head_offset!)
@@ -276,97 +277,179 @@ SCSAPI_VOID telemetry_tick(const scs_event_t event, const void* const event_info
         yaw_rad,
         pitch_rad);
 
-    // 2. Engine, Exhaust & Turbo
-    // STRICTLY use g_telemetry.engine_enabled (NEVER "|| rpm > 50"):
-    // When shutting off the engine while rolling in gear, wheel momentum still spins g_telemetry.rpm > 0,
-    // which previously kept the engine roaring and broke shutdown RPM curves!
-    const bool engine_running = g_telemetry.engine_enabled;
+    // 2. Engine, Exhaust & Turbo (4-state FSM: 0=off, 1=cranking/starter, 2=running, 3=shutting down)
+    // Primary: exact ETS2 game_actor_u::engine_state (0ms starter cranking + authentic bank shutdown!)
+    // Fallback: pure SCS Telemetry 4-state FSM (instant starter detection via RPM rise while stationary/neutral,
+    //           immune to wheel-driven RPM when coasting in gear with engine turned off!).
+    scs_actor_state_t actor{};
+    const bool actor_ok = g_game_memory.read_actor_state(actor, g_telemetry.electric_enabled, g_telemetry.engine_enabled);
+
+    const float raw_rpm = std::max(g_telemetry.rpm, 0.0f);
+    const bool coasting_in_gear = (!g_telemetry.engine_enabled) &&
+                                  (std::fabs(g_telemetry.speed) >= 1.5f) &&
+                                  (g_telemetry.gear != 0) &&
+                                  (g_telemetry.effective_clutch < 0.5f);
+
+    uint32_t next_phase = g_engine_phase;
+    if (actor_ok)
+    {
+        next_phase = actor.engine_state; // 0=off, 1=cranking, 2=running, 3=shutting down
+    }
+    else
+    {
+        if (g_telemetry.engine_enabled)
+        {
+            next_phase = 2u;
+            g_crank_idle_timer = 0.0f;
+        }
+        else if (g_engine_phase == 2u)
+        {
+            // Engine just turned OFF -> enter SHUTTING_DOWN immediately!
+            next_phase = 3u;
+        }
+        else if (g_engine_phase == 1u)
+        {
+            // Still cranking starter while RPM stays alive; abort cleanly if key released before ignition
+            if (raw_rpm < 15.0f)
+            {
+                g_crank_idle_timer += dt;
+                if (g_crank_idle_timer >= 0.35f)
+                {
+                    next_phase = 3u;
+                }
+            }
+            else
+            {
+                g_crank_idle_timer = 0.0f;
+            }
+        }
+        else if (g_engine_phase == 0u)
+        {
+            // Instant 0ms starter crank detection: ignition on + RPM begins climbing while NOT coasting in gear!
+            const bool starter_cranking =
+                g_telemetry.electric_enabled &&
+                !coasting_in_gear &&
+                (raw_rpm > 15.0f) &&
+                (raw_rpm > g_prev_telem_rpm + 2.0f || raw_rpm > 45.0f);
+            if (starter_cranking)
+            {
+                next_phase = 1u;
+                g_crank_idle_timer = 0.0f;
+            }
+        }
+    }
+    g_prev_telem_rpm = raw_rpm;
+
+    const bool was_active = (g_engine_phase == 1u || g_engine_phase == 2u);
+    const bool is_active = (next_phase == 1u || next_phase == 2u);
+
+    // Start transition (0 -> 1 or 0 -> 2, or restart during shutdown tail)
+    if (is_active && !was_active)
+    {
+        g_shutdown_timer = 0.0f;
+        g_post_stop_timer = 0.0f;
+        g_engine_run_time = 0.0f;
+        g_engine_events_stopped = false;
+        g_fmod->set_global_parameter("engine_on", 1.0f);
+        g_fmod->set_global_parameter("play", 1.0f);
+        g_fmod->set_slot_parameter("engine", "play", 1.0f);
+        g_fmod->set_slot_parameter("exhaust", "play", 1.0f);
+        g_fmod->set_slot_parameter("turbo", "play", 1.0f);
+        g_fmod->set_slot_state("engine", true);
+        g_fmod->set_slot_state("exhaust", true);
+        g_fmod->set_slot_state("turbo", true);
+    }
+    // Shutdown transition (1/2 -> 3 or 1/2 -> 0): trigger the bank's authentic Stop/Shutdown audio sample!
+    else if (!is_active && was_active)
+    {
+        g_shutdown_timer = 0.0f;
+        g_post_stop_timer = 0.0f;
+        g_engine_events_stopped = false;
+        g_fmod->set_global_parameter("engine_on", 0.0f);
+        g_fmod->set_global_parameter("play", 0.0f);
+        g_fmod->set_slot_parameter("engine", "play", 0.0f);
+        g_fmod->set_slot_parameter("exhaust", "play", 0.0f);
+        g_fmod->set_slot_parameter("turbo", "play", 0.0f);
+    }
+
+    g_engine_phase = next_phase;
+
     float audio_rpm = 0.0f;
     float audio_load = 0.0f;
     float audio_brake = 0.0f;
 
-    if (engine_running)
+    if (is_active)
     {
-        audio_rpm = std::max(g_telemetry.rpm, 0.0f);
-        if (audio_rpm > 100.0f)
-        {
-            g_last_running_rpm = audio_rpm;
-        }
-        audio_load = std::clamp(g_telemetry.effective_throttle, 0.0f, 1.0f);
+        audio_rpm = raw_rpm;
+        audio_load = (next_phase == 2u) ? std::clamp(g_telemetry.effective_throttle, 0.0f, 1.0f) : 0.0f;
         audio_brake = should_engine_brake_sound_play() ? 1.0f : 0.0f;
 
-        const float norm_rpm = std::clamp(audio_rpm / std::max(g_telemetry.rpm_limit, 1800.0f), 0.0f, 1.0f);
-        const float target_turbo = std::clamp(norm_rpm * (0.25f + 0.75f * audio_load), 0.0f, 1.0f);
-        const float spool_rate = (target_turbo > g_turbo_pressure) ? 3.5f : 2.2f;
-        g_turbo_pressure += (target_turbo - g_turbo_pressure) * std::clamp(dt * spool_rate, 0.0f, 1.0f);
-
-        if (!g_was_engine_running)
+        if (actor_ok && actor.has_turbo)
         {
-            g_engine_stop_timer = 0.0f;
-            g_post_stop_timer = 0.0f;
-            g_engine_run_time = 0.0f;
-            g_engine_events_stopped = false;
-            g_fmod->set_global_parameter("engine_on", 1.0f);
-            g_fmod->set_slot_parameter("engine", "play", 1.0f);
-            g_fmod->set_slot_parameter("exhaust", "play", 1.0f);
-            g_fmod->set_slot_parameter("turbo", "play", 1.0f);
-            g_fmod->set_slot_state("engine", true);
-            g_fmod->set_slot_state("exhaust", true);
-            g_fmod->set_slot_state("turbo", true);
+            g_turbo_pressure = actor.turbo_pressure;
+        }
+        else
+        {
+            const float norm_rpm = std::clamp(audio_rpm / std::max(g_telemetry.rpm_limit, 1800.0f), 0.0f, 1.0f);
+            const float target_turbo = (next_phase == 2u)
+                                           ? std::clamp(norm_rpm * (0.25f + 0.75f * audio_load), 0.0f, 1.0f)
+                                           : 0.0f;
+            const float spool_rate = (target_turbo > g_turbo_pressure) ? 3.5f : 2.2f;
+            g_turbo_pressure += (target_turbo - g_turbo_pressure) * std::clamp(dt * spool_rate, 0.0f, 1.0f);
         }
 
-        g_engine_run_time += dt;
-        if (g_engine_run_time >= 2.0f)
+        if (next_phase == 2u)
         {
-            g_fmod->mark_engine_ran();
+            g_engine_run_time += dt;
+            if (g_engine_run_time >= 2.0f)
+            {
+                g_fmod->mark_engine_ran();
+            }
         }
     }
     else
     {
-        // Engine is OFF (key off or stalled — even if truck is still coasting in gear!)
-        if (g_was_engine_running)
-        {
-            g_engine_stop_timer = 0.0f;
-            g_post_stop_timer = 0.0f;
-            g_engine_events_stopped = false;
-            g_turbo_pressure = 0.0f;
-            g_shutdown_rpm = std::clamp(g_last_running_rpm, 450.0f, 750.0f);
-            g_fmod->set_global_parameter("engine_on", 0.0f);
-            g_fmod->set_slot_parameter("engine", "play", 0.0f);
-            g_fmod->set_slot_parameter("exhaust", "play", 0.0f);
-            g_fmod->set_slot_parameter("turbo", "play", 0.0f);
-        }
-
-        g_turbo_pressure = std::max(0.0f, g_turbo_pressure - dt * 6.0f);
+        // Engine is shutting down (3) or off (0):
+        // Do NOT slam RPM to 0 or call stop() early! Let the bank's own Stop/Shutdown sample play completely.
+        // Only cap wheel-driven coasting RPM (when rolling in gear) so the dead engine never revs up.
+        g_turbo_pressure = std::max(0.0f, g_turbo_pressure - dt * 5.0f);
 
         if (!g_engine_events_stopped)
         {
-            // Clean independent spin-down curve (ignores wheel-driven RPM completely!)
-            g_shutdown_rpm = std::max(0.0f, g_shutdown_rpm - dt * 1400.0f);
-            audio_rpm = g_shutdown_rpm;
-            g_engine_stop_timer += dt;
-            if (g_engine_stop_timer >= 1.25f)
+            audio_rpm = coasting_in_gear ? std::min(raw_rpm, 620.0f) : raw_rpm;
+            g_shutdown_timer += dt;
+
+            const bool engine_still_playing = g_fmod->is_slot_playing("engine");
+            if (!engine_still_playing && g_shutdown_timer >= 0.25f)
             {
+                // FMOD finished the bank's natural Shutdown sample!
+                g_engine_events_stopped = true;
+                g_post_stop_timer = 0.0f;
+                if (!actor_ok) g_engine_phase = 0u;
+            }
+            else if (g_shutdown_timer >= 3.8f)
+            {
+                // Safety net only for broken non-standard banks that lack a Stop region
                 g_fmod->set_slot_state("engine", false);
                 g_fmod->set_slot_state("exhaust", false);
                 g_fmod->set_slot_state("turbo", false);
                 g_engine_events_stopped = true;
                 g_post_stop_timer = 0.0f;
+                if (!actor_ok) g_engine_phase = 0u;
             }
         }
         else
         {
             audio_rpm = 0.0f;
             g_post_stop_timer += dt;
-            if (g_post_stop_timer >= 0.45f)
+            if (g_post_stop_timer >= 0.55f)
             {
-                g_fmod->stop_slot_immediate("engine");
-                g_fmod->stop_slot_immediate("exhaust");
-                g_fmod->stop_slot_immediate("turbo");
                 g_fmod->maybe_auto_reload_on_engine_off();
             }
         }
     }
+
+    const bool engine_running = is_active;
     g_was_engine_running = engine_running;
 
     g_fmod->set_slot_parameter("engine", "rpm", audio_rpm);
@@ -617,6 +700,15 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     {
         g_scs_log(SCS_LOG_TYPE_warning,
                   "[TS-Sound-Studio] sound_library_t signature not matched for this game build — using head_offset lean-out fallback");
+    }
+
+    if (g_game_memory.scan_game_actor())
+    {
+        g_scs_log(SCS_LOG_TYPE_message, "[TS-Sound-Studio] Direct game_actor_u engine_state tracking active (0ms starter/shutdown)");
+    }
+    else
+    {
+        g_scs_log(SCS_LOG_TYPE_message, "[TS-Sound-Studio] game_actor_u signature not matched — using 4-state SCS Telemetry engine FSM");
     }
 
     const bool events_ok =
