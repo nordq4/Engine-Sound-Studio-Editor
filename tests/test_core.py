@@ -593,6 +593,54 @@ class TestConfigAndFeedbackAndAssets(unittest.TestCase):
         self.assertEqual(user_cfg["dsp"]["cabin_muffle_hz"], 2200.0)
         self.assertFalse(user_settings["user_customized_tuning"])
 
+    def test_conflicting_ts_fmod_dll_detection_and_quarantine(self) -> None:
+        from manager.core.config_sync import (
+            check_dll_status,
+            cleanup_conflicting_fmod_dlls,
+            find_conflicting_fmod_dlls,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp) / "Euro Truck Simulator 2"
+            plugins = game_dir / "bin" / "win_x64" / "plugins"
+            data_dir = plugins / "ts-fmod-plugin"
+            data_dir.mkdir(parents=True)
+            (data_dir / "master.bank").write_bytes(b"RIFF")
+
+            # Our own plugin DLL + unrelated telemetry plugins (must NEVER be touched!)
+            (plugins / "ts-fmod-plugin.dll").write_bytes(b"MZ...TS-Sound-Studio v3.4.1...")
+            (plugins / "scs-telemetry.dll").write_bytes(b"MZ...scs-telemetry server...")
+            (plugins / "TruckyTelemetry.dll").write_bytes(b"MZ...Trucky...")
+
+            # Conflicting third-party TS-FMOD 2.0.6 DLLs (both ASCII and UTF-16LE markers)
+            (plugins / "TS-FMOD.dll").write_bytes(
+                b"MZ...TS-FMOD 2.0.6 doesn't support Euro Truck Simulator 2 1.62.4.2 yet. Open TS-FMOD Manager..."
+            )
+            (plugins / "custom_fmod_old.dll").write_bytes(
+                b"MZ..." + "Open TS-FMOD Manager to check for an update.".encode("utf-16le")
+            )
+
+            found = [p.name for p in find_conflicting_fmod_dlls(game_dir)]
+            self.assertEqual(sorted(found), ["TS-FMOD.dll", "custom_fmod_old.dll"])
+
+            removed, locked = cleanup_conflicting_fmod_dlls(game_dir)
+            self.assertEqual(sorted(removed), ["TS-FMOD.dll", "custom_fmod_old.dll"])
+            self.assertEqual(locked, [])
+
+            # Conflicts removed from plugins/ and quarantined safely
+            self.assertFalse((plugins / "TS-FMOD.dll").exists())
+            self.assertFalse((plugins / "custom_fmod_old.dll").exists())
+            self.assertTrue((data_dir / "disabled_conflicts" / "TS-FMOD.dll.disabled").exists())
+            self.assertTrue((data_dir / "disabled_conflicts" / "custom_fmod_old.dll.disabled").exists())
+
+            # Our DLL and unrelated telemetry plugins stay completely intact
+            self.assertTrue((plugins / "ts-fmod-plugin.dll").exists())
+            self.assertTrue((plugins / "scs-telemetry.dll").exists())
+            self.assertTrue((plugins / "TruckyTelemetry.dll").exists())
+            self.assertEqual(find_conflicting_fmod_dlls(game_dir), [])
+            code, _ = check_dll_status(game_dir, "ETS2")
+            self.assertNotEqual(code, "conflict_dll")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -177,10 +177,106 @@ def get_plugin_data_dir(game_dir: Path) -> Path:
     return get_plugins_root(game_dir) / "ts-fmod-plugin"
 
 
+CONFLICTING_DLL_NAMES = {
+    "ts-fmod.dll",
+    "ts_fmod.dll",
+    "tsfmod.dll",
+    "ts-fmod-v2.dll",
+    "ts-fmod-plugin-v2.dll",
+    "ts-fmod-manager.dll",
+    "ts_fmod_plugin.dll",
+}
+
+_CONFLICT_TEXT_MARKERS = (
+    "Open TS-FMOD Manager",
+    "doesn't support Euro Truck Simulator 2",
+    "doesn't support American Truck Simulator",
+    "TS-FMOD 2.",
+    "Sound Plugin for ATS/ETS2",
+)
+
+
+def _is_conflicting_fmod_dll(dll_path: Path) -> bool:
+    """Return True if dll_path is another TS-FMOD plugin (e.g. TS-FMOD 2.0.6 / TS-FMOD Manager), never our own or unrelated plugins."""
+    name_low = dll_path.name.lower()
+    if name_low == "ts-fmod-plugin.dll":
+        return False
+
+    try:
+        data = dll_path.read_bytes()[:4 * 1024 * 1024]
+    except OSError:
+        return name_low in CONFLICTING_DLL_NAMES
+
+    # Never touch our own plugin binary even if renamed
+    if b"TS-Sound-Studio" in data or "TS-Sound-Studio".encode("utf-16le") in data:
+        return False
+
+    if name_low in CONFLICTING_DLL_NAMES:
+        return True
+
+    for marker in _CONFLICT_TEXT_MARKERS:
+        if marker.encode("ascii") in data or marker.encode("utf-16le") in data:
+            return True
+
+    # Also detect renamed forks of dariowouters/Baldy09 ts-fmod-plugin that link fmodstudio.dll
+    has_fmod = (b"fmodstudio.dll" in data.lower()) if len(data) <= 4 * 1024 * 1024 else False
+    if has_fmod and (b"ts-fmod" in data.lower() or b"ts_fmod" in data.lower()):
+        return True
+
+    return False
+
+
+def find_conflicting_fmod_dlls(game_dir: Path | None) -> list[Path]:
+    """Find conflicting third-party TS-FMOD DLLs in bin/win_x64/plugins (never touches unrelated telemetry plugins)."""
+    if not game_dir or not game_dir.exists():
+        return []
+    plugins_root = get_plugins_root(game_dir)
+    if not plugins_root.exists():
+        return []
+
+    conflicts: list[Path] = []
+    try:
+        for entry in sorted(plugins_root.iterdir()):
+            if entry.is_file() and entry.suffix.lower() == ".dll" and _is_conflicting_fmod_dll(entry):
+                conflicts.append(entry)
+    except OSError:
+        pass
+    return conflicts
+
+
+def cleanup_conflicting_fmod_dlls(game_dir: Path | None) -> tuple[list[str], list[str]]:
+    """Quarantine conflicting third-party TS-FMOD DLLs out of plugins/ so ETS2/ATS never loads them.
+
+    Returns (removed_names, locked_names).
+    """
+    conflicts = find_conflicting_fmod_dlls(game_dir)
+    if not conflicts or not game_dir:
+        return ([], [])
+
+    quarantine_dir = get_plugin_data_dir(game_dir) / "disabled_conflicts"
+    removed: list[str] = []
+    locked: list[str] = []
+
+    for dll in conflicts:
+        try:
+            quarantine_dir.mkdir(parents=True, exist_ok=True)
+            dest = quarantine_dir / f"{dll.name}.disabled"
+            if dest.exists():
+                dest.unlink()
+            shutil.move(str(dll), str(dest))
+            removed.append(dll.name)
+            logger.info("Quarantined conflicting FMOD plugin %s -> %s", dll, dest)
+        except OSError as exc:
+            logger.warning("Could not remove conflicting DLL %s (game running?): %s", dll, exc)
+            locked.append(dll.name)
+
+    return (removed, locked)
+
+
 def check_dll_status(game_dir: Path | None, game: str) -> tuple[str, str]:
     """Return (status_code, detail).
 
-    status_code: 'ok', 'missing_game', 'missing_dll', 'outdated_dll', 'missing_master'
+    status_code: 'ok', 'missing_game', 'missing_dll', 'outdated_dll', 'missing_master', 'conflict_dll'
     """
     if not game_dir or not game_dir.exists():
         return ("missing_game", f"Папка {game} не указана")
@@ -201,6 +297,11 @@ def check_dll_status(game_dir: Path | None, game: str) -> tuple[str, str]:
         except OSError:
             pass
 
+    conflicts = find_conflicting_fmod_dlls(game_dir)
+    if conflicts:
+        names = ", ".join(p.name for p in conflicts[:2])
+        return ("conflict_dll", f"Конфликтный плагин: {names}")
+
     if not master_bank.exists():
         return ("missing_master", "Отсутствует master.bank")
 
@@ -208,7 +309,7 @@ def check_dll_status(game_dir: Path | None, game: str) -> tuple[str, str]:
 
 
 def install_or_update_plugin(game_dir: Path, game: str) -> tuple[bool, str]:
-    """Install/update ts-fmod-plugin.dll, master.bank, and default config.json into game directory."""
+    """Install/update ts-fmod-plugin.dll, master.bank, default config.json, and remove conflicting TS-FMOD DLLs."""
     if not game_dir or not game_dir.exists():
         return (False, f"Папка игры {game} не найдена.")
 
@@ -218,6 +319,15 @@ def install_or_update_plugin(game_dir: Path, game: str) -> tuple[bool, str]:
     data_dir.mkdir(parents=True, exist_ok=True)
 
     messages: list[str] = []
+
+    removed_conflicts, locked_conflicts = cleanup_conflicting_fmod_dlls(game_dir)
+    if removed_conflicts:
+        messages.append(f"убран конфликтный плагин ({', '.join(removed_conflicts)})")
+    if locked_conflicts:
+        return (
+            False,
+            f"Закройте игру и повторите — не удалось убрать конфликтный плагин: {', '.join(locked_conflicts)}",
+        )
 
     bundled_dll = get_bundled_dll_path()
     if bundled_dll.exists():

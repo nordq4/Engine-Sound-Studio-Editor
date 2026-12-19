@@ -666,8 +666,12 @@ class TSSoundStudioApp(_BaseWindow):
         self.refresh_sidebar_status()
         if "tuning" in self._tabs:
             self._tabs["tuning"].update_live_acoustics({})
-        # Ensure config_local.cfg matches current banks & Mute state after ETS2/ATS finishes flushing its profile
-        self.after(1500, lambda: self.sync_stock_sounds_with_banks(apply_to_disk=True))
+        # Auto-clean any previously locked conflicting TS-FMOD DLLs & sync legacy config backups after game exits
+        self.after(1500, self._post_game_exit_cleanup)
+
+    def _post_game_exit_cleanup(self) -> None:
+        threading.Thread(target=self._auto_sync_plugin_installations, daemon=True).start()
+        self.sync_stock_sounds_with_banks(apply_to_disk=True)
 
     def _on_monitor_tick(self, running_game: str | None) -> None:
         self._running_game = running_game
@@ -813,7 +817,29 @@ class TSSoundStudioApp(_BaseWindow):
                 text_color=P.STATUS_ORANGE,
             )
 
+    def _auto_sync_plugin_installations(self) -> None:
+        """Silently keep our ts-fmod-plugin.dll up-to-date and quarantine conflicting TS-FMOD DLLs when game is closed."""
+        from manager.core.process_monitor import detect_running_game
+
+        running = detect_running_game()
+        changed = False
+        for game in ("ETS2", "ATS"):
+            if running == game:
+                continue
+            gpath = self.settings.get_game_path(game)
+            if not gpath or not gpath.exists():
+                continue
+            dll_code, _ = check_dll_status(gpath, game)
+            if dll_code in ("missing_dll", "outdated_dll", "missing_master", "conflict_dll"):
+                ok, msg = install_or_update_plugin(gpath, game)
+                if ok:
+                    logger.info("Auto-synced %s plugin: %s", game, msg)
+                    changed = True
+        if changed:
+            self.after(0, self.refresh_sidebar_status)
+
     def _startup_background_tasks(self) -> None:
+        self._auto_sync_plugin_installations()
         fetched, _ = self.remote_service.fetch_remote()
         if fetched:
             self.after(0, self.refresh_remote_driven_tabs)
